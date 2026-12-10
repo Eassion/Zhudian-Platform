@@ -1,0 +1,61 @@
+package com.crm.organization.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.crm.organization.model.Department;
+
+@TableName("org_department")
+public class DepartmentEntity {
+    @TableId(type = IdType.AUTO)
+    private Long id;
+    private Long parentId;
+    private String code;
+    private String name;
+    private String description;
+    private boolean enabled;
+    private int sortOrder;
+
+    protected DepartmentEntity() {}
+
+    public DepartmentEntity(Department input) {
+        parentId = input.parentId();
+        code = input.code();
+        name = input.name();
+        description = input.description();
+        enabled = input.enabled();
+        sortOrder = input.sortOrder();
+    }
+
+    public Long getId() {
+        return id;
+    }
+
+    public Long getParentId() {
+        return parentId;
+    }
+
+    public String getCode() {
+        return code;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public String getDescription() {
+        return description;
+    }
+
+    public boolean getEnabled() {
+        return enabled;
+    }
+
+    public int getSortOrder() {
+        return sortOrder;
+    }
+
+    public Department toModel() {
+        return new Department(id, parentId, code, name, description, enabled, sortOrder);
+    }
+}

@@ -1,0 +1,192 @@
+package com.crm.organization.service;
+
+import com.crm.common.exception.ApiErrors;
+import com.crm.organization.dto.RoleRequests.GrantInput;
+import com.crm.organization.dto.RoleRequests.RoleInput;
+import com.crm.organization.model.EmployeeModels.Employee;
+import com.crm.organization.model.EmployeeModels.EmploymentStatus;
+import com.crm.organization.repository.RoleRepository;
+import com.crm.organization.vo.RoleDetail;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+import java.util.Set;
+
+import static com.crm.organization.model.RoleModels.*;
+import static com.crm.organization.service.OrganizationAccess.*;
+
+@Service
+public class RoleService {
+    private final RoleRepository roles;
+    private final OrganizationAccess access;
+    private final OrganizationWrites writes;
+    private final EmployeeService employees;
+    private final DepartmentService departments;
+
+    RoleService(RoleRepository roles, OrganizationAccess access, OrganizationWrites writes,
+                EmployeeService employees, DepartmentService departments) {
+        this.roles = roles;
+        this.access = access;
+        this.writes = writes;
+        this.employees = employees;
+        this.departments = departments;
+    }
+
+    // 校验角色查看权限后读取角色列表。
+    @Transactional(readOnly = true)
+    public List<Role> list(String login) {
+        access.requireCompany(access.employeeId(login), ROLE_READ);
+        return roles.findRoles();
+    }
+
+    // 校验角色查看权限后读取角色和关联权限点。
+    @Transactional(readOnly = true)
+    public RoleDetail get(String login, long id) {
+        access.requireCompany(access.employeeId(login), ROLE_READ);
+        return detail(id);
+    }
+
+    // 校验角色查看权限后读取系统登记的权限点。
+    @Transactional(readOnly = true)
+    public List<Permission> permissions(String login) {
+        long actor = access.employeeId(login);
+        access.requireCompany(actor, ROLE_READ);
+        return roles.findPermissions();
+    }
+
+    // 校验角色编码和权限分配资格后，在事务内保存角色及其权限点。
+    public RoleDetail create(String login, RoleInput input) {
+        return writes.run(() -> {
+            long actor = access.employeeId(login);
+            access.requireCompany(actor, ROLE_MANAGE);
+            String code = input.code().trim();
+            if (code.equals(ADMIN_CODE)) {
+                throw ApiErrors.conflict("该角色编码由系统保留");
+            }
+            validatePermissions(actor, input.permissionCodes());
+            long id = roles.insertRole(code, input.name().trim(), input.description(),
+                    false, input.enabled() == null || input.enabled());
+            savePermissions(id, input.permissionCodes());
+            return detail(id);
+        });
+    }
+
+    // 校验角色是否允许编辑及权限是否可分配，再更新角色和权限关系。
+    public RoleDetail update(String login, long id, RoleInput input) {
+        return writes.run(() -> {
+            long actor = access.employeeId(login);
+            access.requireCompany(actor, ROLE_MANAGE);
+            Role role = requireRole(id);
+            if (role.builtin()) {
+                throw ApiErrors.conflict("内置角色由系统维护");
+            }
+            if (!role.code().equals(input.code().trim())) {
+                throw ApiErrors.conflict("角色编码创建后不能修改");
+            }
+            access.requireDelegable(actor, roles.findRolePermissions(id));
+            validatePermissions(actor, input.permissionCodes());
+            boolean enabled = input.enabled() == null ? role.enabled() : input.enabled();
+            roles.updateRole(id, input.name().trim(), input.description(), enabled);
+            savePermissions(id, input.permissionCodes());
+            return detail(id);
+        });
+    }
+
+    // 校验角色查看权限和员工是否存在，再读取该员工的角色分配。
+    @Transactional(readOnly = true)
+    public List<Grant> grants(String login, long employeeId) {
+        access.requireCompany(access.employeeId(login), ROLE_READ);
+        employees.requireEmployee(employeeId);
+        return roles.findGrants(employeeId);
+    }
+
+    // 校验员工状态、角色、权限分配资格和生效范围后保存授权。
+    public Grant grant(String login, long employeeId, GrantInput input) {
+        return writes.run(() -> {
+            long actor = access.employeeId(login);
+            access.requireCompany(actor, ROLE_ASSIGN);
+            Employee employee = employees.requireEmployee(employeeId);
+            Role role = requireRole(input.roleId());
+            if (employee.employmentStatus() != EmploymentStatus.ACTIVE || !role.enabled()) {
+                throw ApiErrors.conflict("只可为在职员工分配已启用的角色");
+            }
+            validateGrant(input, role);
+            access.requireDelegable(actor, roles.findRolePermissions(role.id()));
+            if (role.builtin()) {
+                access.requireAdministrator(actor);
+            }
+            long id = roles.insertGrant(employeeId, role.id(), input.scopeType(), input.departmentId(), actor);
+            return requireGrant(employeeId, id);
+        });
+    }
+
+    // 校验角色分配的归属和操作人的权限，再撤销这条分配。
+    public void revoke(String login, long employeeId, long grantId) {
+        writes.run(() -> {
+            long actor = access.employeeId(login);
+            access.requireCompany(actor, ROLE_ASSIGN);
+            Grant grant = requireGrant(employeeId, grantId);
+            Role role = requireRole(grant.roleId());
+            access.requireDelegable(actor, roles.findRolePermissions(role.id()));
+            if (role.builtin()) {
+                access.requireAdministrator(actor);
+            }
+            roles.removeGrant(grantId);
+            return null;
+        });
+    }
+
+    private void validateGrant(GrantInput input, Role role) {
+        if (input.scopeType() == ScopeType.COMPANY) {
+            if (input.departmentId() != null) {
+                throw ApiErrors.badRequest("全公司授权无需指定部门");
+            }
+        } else {
+            if (input.departmentId() == null) {
+                throw ApiErrors.badRequest("部门范围授权需要指定部门");
+            }
+            if (role.builtin()) {
+                throw ApiErrors.badRequest("内置组织管理员角色使用全公司范围");
+            }
+            departments.requireEnabled(input.departmentId());
+        }
+    }
+
+    private Role requireRole(long id) {
+        return roles.findRole(id).orElseThrow(() -> ApiErrors.notFound("角色不存在"));
+    }
+
+    private Grant requireGrant(long employeeId, long grantId) {
+        return roles.findGrant(employeeId, grantId)
+                .orElseThrow(() -> ApiErrors.notFound("员工角色分配不存在"));
+    }
+
+    private RoleDetail detail(long id) {
+        return new RoleDetail(requireRole(id), roles.findRolePermissions(id));
+    }
+
+    private void validatePermissions(long actor, Set<String> permissionCodes) {
+        if (!permissionCodes.isEmpty()) {
+            long known = roles.countKnownPermissions(permissionCodes);
+            if (known != permissionCodes.size()) {
+                throw ApiErrors.badRequest("权限编码不存在");
+            }
+        }
+        access.requireDelegable(actor, permissionCodes);
+    }
+
+    private void savePermissions(long id, Set<String> desired) {
+        Set<String> current = roles.findRolePermissions(id);
+        for (String code : current) {
+            if (!desired.contains(code)) {
+                roles.removePermission(id, code);
+            }
+        }
+        for (String code : desired) {
+            if (!current.contains(code)) {
+                roles.insertPermission(id, code);
+            }
+        }
+    }
+}

@@ -1,0 +1,57 @@
+package com.crm.organization.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.crm.organization.model.RoleModels.Role;
+
+@TableName("iam_role")
+public class RoleEntity {
+    @TableId(type = IdType.AUTO)
+    private Long id;
+    private String code;
+    private String name;
+    private String description;
+    @TableField("is_builtin")
+    private boolean builtin;
+    private boolean enabled;
+
+    protected RoleEntity() {}
+
+    public RoleEntity(String code, String name, String description, boolean builtin, boolean enabled) {
+        this.code = code;
+        this.name = name;
+        this.description = description;
+        this.builtin = builtin;
+        this.enabled = enabled;
+    }
+
+    public Long getId() {
+        return id;
+    }
+
+    public String getCode() {
+        return code;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public String getDescription() {
+        return description;
+    }
+
+    public boolean getBuiltin() {
+        return builtin;
+    }
+
+    public boolean getEnabled() {
+        return enabled;
+    }
+
+    public Role toModel() {
+        return new Role(id, code, name, description, builtin, enabled);
+    }
+}

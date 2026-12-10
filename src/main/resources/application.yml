@@ -1,0 +1,13 @@
+spring:
+  application:
+    name: crm-backend
+  datasource:
+    url: "${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true}"
+    username: "${CRM_DB_USER:crm}"
+    password: "${CRM_DB_PASSWORD:}"
+  mvc:
+    problemdetails:
+      enabled: true
+server:
+  address: "${CRM_SERVER_ADDRESS:127.0.0.1}"
+  port: "${CRM_SERVER_PORT:8080}"

@@ -3,10 +3,12 @@ package com.crm.organization.service;
 import com.crm.common.exception.ApiErrors;
 import com.crm.common.security.PasswordPolicy;
 import com.crm.common.web.Page;
+import com.crm.organization.model.DepartmentScope;
 import com.crm.organization.repository.AccountRepository;
 import com.crm.organization.repository.EmployeeRepository;
 import com.crm.organization.repository.RoleRepository;
 import com.crm.organization.vo.EmployeeDetail;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -56,8 +58,7 @@ public class EmployeeService {
     @Transactional(readOnly = true)
     public EmployeeDetail get(String login, long id) {
         var scope = access.scope(access.employeeId(login), EMPLOYEE_READ);
-        Employee employee = employees.findVisibleById(id, scope)
-                .orElseThrow(() -> ApiErrors.notFound("员工不存在或不在可见范围内"));
+        Employee employee = requireVisibleEmployee(id, scope);
         List<Membership> memberships = employees.findMemberships(id);
         if (!scope.company()) {
             memberships = memberships.stream().filter(item -> scope.includes(item.departmentId())).toList();
@@ -141,6 +142,46 @@ public class EmployeeService {
             }
             return account(id);
         });
+    }
+
+    @Transactional(readOnly = true)
+    public FeishuAccount getFeishuAccount(String login, long id) {
+        var scope = access.scope(access.employeeId(login), EMPLOYEE_READ);
+        requireVisibleEmployee(id, scope);
+        return employees.findFeishuAccount(id)
+                .orElseThrow(() -> ApiErrors.notFound("员工尚未绑定飞书账号"));
+    }
+
+    public FeishuAccount bindFeishuAccount(String login, long id, FeishuAccountInput input) {
+        return writes.run(() -> {
+            lockEmployeeForFeishuChange(login, id);
+            try {
+                return employees.saveFeishuAccount(id, input.tenantKey().strip(), input.userId().strip());
+            } catch (DuplicateKeyException ex) {
+                throw ApiErrors.conflict("该飞书账号已绑定其他员工");
+            }
+        });
+    }
+
+    public void unbindFeishuAccount(String login, long id) {
+        writes.run(() -> {
+            lockEmployeeForFeishuChange(login, id);
+            employees.deleteFeishuAccount(id);
+            return null;
+        });
+    }
+
+    private void lockEmployeeForFeishuChange(String login, long id) {
+        access.requireCompany(access.employeeId(login), EMPLOYEE_MANAGE);
+        // 先锁住员工记录，使首次绑定和解绑在多个后端实例之间也能串行执行。
+        if (!employees.lockById(id)) {
+            throw ApiErrors.notFound("员工不存在");
+        }
+    }
+
+    private Employee requireVisibleEmployee(long id, DepartmentScope scope) {
+        return employees.findVisibleById(id, scope)
+                .orElseThrow(() -> ApiErrors.notFound("员工不存在或不在可见范围内"));
     }
 
     Employee requireEmployee(long id) {

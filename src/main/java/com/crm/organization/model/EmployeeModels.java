@@ -1,6 +1,7 @@
 package com.crm.organization.model;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 
 public final class EmployeeModels {
     private EmployeeModels() {}
@@ -14,4 +15,6 @@ public final class EmployeeModels {
     public record Membership(long departmentId, String departmentName, boolean primary) {}
 
     public record Account(long id, String loginName, AccountStatus status) {}
+
+    public record FeishuAccount(long employeeId, String tenantKey, String userId, LocalDateTime boundAt) {}
 }

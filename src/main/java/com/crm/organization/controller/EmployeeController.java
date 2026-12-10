@@ -4,6 +4,7 @@ import com.crm.common.web.Page;
 import com.crm.organization.model.EmployeeModels.Account;
 import com.crm.organization.model.EmployeeModels.Employee;
 import com.crm.organization.model.EmployeeModels.EmploymentStatus;
+import com.crm.organization.model.EmployeeModels.FeishuAccount;
 import com.crm.organization.service.EmployeeService;
 import com.crm.organization.vo.EmployeeDetail;
 import jakarta.validation.Valid;
@@ -12,6 +13,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -82,5 +84,22 @@ class EmployeeController {
     @PutMapping("/employees/{id}/account")
     Account configureAccount(Principal actor, @PathVariable @Positive long id, @Valid @RequestBody AccountInput input) {
         return employees.configureAccount(actor.getName(), id, input);
+    }
+
+    @GetMapping("/employees/{id}/feishu-account")
+    FeishuAccount feishuAccount(Principal actor, @PathVariable @Positive long id) {
+        return employees.getFeishuAccount(actor.getName(), id);
+    }
+
+    @PutMapping("/employees/{id}/feishu-account")
+    FeishuAccount bindFeishuAccount(Principal actor, @PathVariable @Positive long id,
+                                    @Valid @RequestBody FeishuAccountInput input) {
+        return employees.bindFeishuAccount(actor.getName(), id, input);
+    }
+
+    @DeleteMapping("/employees/{id}/feishu-account")
+    ResponseEntity<Void> unbindFeishuAccount(Principal actor, @PathVariable @Positive long id) {
+        employees.unbindFeishuAccount(actor.getName(), id);
+        return ResponseEntity.noContent().build();
     }
 }

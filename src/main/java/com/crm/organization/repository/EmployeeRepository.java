@@ -5,11 +5,14 @@ import com.crm.common.web.Page;
 import com.crm.organization.entity.DepartmentEntity;
 import com.crm.organization.entity.EmployeeDepartmentEntity;
 import com.crm.organization.entity.EmployeeEntity;
+import com.crm.organization.entity.EmployeeFeishuAccountEntity;
 import com.crm.organization.mapper.EmployeeDepartmentMapper;
+import com.crm.organization.mapper.EmployeeFeishuAccountMapper;
 import com.crm.organization.mapper.EmployeeMapper;
 import com.crm.organization.model.DepartmentScope;
 import com.crm.organization.model.EmployeeModels.Employee;
 import com.crm.organization.model.EmployeeModels.EmploymentStatus;
+import com.crm.organization.model.EmployeeModels.FeishuAccount;
 import com.crm.organization.model.EmployeeModels.Membership;
 import com.github.yulichang.wrapper.MPJLambdaWrapper;
 import org.springframework.stereotype.Repository;
@@ -21,10 +24,13 @@ import java.util.Optional;
 public class EmployeeRepository {
     private final EmployeeMapper employees;
     private final EmployeeDepartmentMapper memberships;
+    private final EmployeeFeishuAccountMapper feishuAccounts;
 
-    EmployeeRepository(EmployeeMapper employees, EmployeeDepartmentMapper memberships) {
+    EmployeeRepository(EmployeeMapper employees, EmployeeDepartmentMapper memberships,
+                       EmployeeFeishuAccountMapper feishuAccounts) {
         this.employees = employees;
         this.memberships = memberships;
+        this.feishuAccounts = feishuAccounts;
     }
 
     public Page<Employee> search(String keyword, Long departmentId, EmploymentStatus status,
@@ -58,6 +64,31 @@ public class EmployeeRepository {
         }
         var query = visibleEmployees(scope).eq(EmployeeEntity::getId, id);
         return Optional.ofNullable(employees.selectJoinOne(EmployeeEntity.class, query)).map(EmployeeEntity::toModel);
+    }
+
+    public boolean lockById(long id) {
+        return employees.selectOne(Wrappers.lambdaQuery(EmployeeEntity.class)
+                .select(EmployeeEntity::getId)
+                .eq(EmployeeEntity::getId, id)
+                .last("FOR UPDATE")) != null;
+    }
+
+    public Optional<FeishuAccount> findFeishuAccount(long employeeId) {
+        return Optional.ofNullable(feishuAccounts.selectById(employeeId)).map(EmployeeFeishuAccountEntity::toModel);
+    }
+
+    public FeishuAccount saveFeishuAccount(long employeeId, String tenantKey, String userId) {
+        var row = new EmployeeFeishuAccountEntity(employeeId, tenantKey, userId);
+        if (feishuAccounts.selectById(employeeId) == null) {
+            feishuAccounts.insert(row);
+        } else {
+            feishuAccounts.updateById(row);
+        }
+        return feishuAccounts.selectById(employeeId).toModel();
+    }
+
+    public void deleteFeishuAccount(long employeeId) {
+        feishuAccounts.deleteById(employeeId);
     }
 
     public long insert(Employee employee) {

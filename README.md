@@ -36,6 +36,8 @@ export CRM_DB_PASSWORD='<数据库密码>'
 
 服务默认监听 `127.0.0.1:8080`，可由 `CRM_SERVER_ADDRESS` 和 `CRM_SERVER_PORT` 配置。API 使用 HTTP Basic，登录身份、账号状态和角色权限均取自 MySQL。组织架构写锁的范围是单个后端实例。
 
+已有 CRM 数据库升级时，在该库执行一次 `migrations/001-employee-feishu-account.sql`。新库直接使用 `organization-schema.sql` 初始化。
+
 ## 调用接口
 
 接口前缀为 `/api/org`。查询使用 HTTP Basic。写操作还需先请求 `GET /api/org/csrf`，保存会话 Cookie，并在写请求中发送返回的 `headerName` 和 `token`。例如下面的命令会依次获取 CSRF token、查看部门树和创建华东销售部。示例需要 `jq`。
@@ -67,6 +69,8 @@ rm -f "$crm_cookie"
 | `POST /employees`、`PUT /employees/{id}` | 建档和编辑资料、直属上级与在职状态。新建时可同时设置任职 |
 | `PUT /employees/{id}/departments` | 设置主部门和兼职部门 |
 | `GET /employees/{id}/account`、`PUT /employees/{id}/account` | 组织管理员查看、开通和维护账号 |
+| `GET /employees/{id}/feishu-account` | 按员工可见范围查看飞书账号绑定，未绑定返回 404 |
+| `PUT /employees/{id}/feishu-account`、`DELETE /employees/{id}/feishu-account` | 使用全公司员工维护权限绑定、换绑或解绑飞书账号 |
 | `GET /roles`、`GET /roles/{id}` | 角色列表和角色权限详情 |
 | `POST /roles`、`PUT /roles/{id}` | 创建、编辑、启停自定义角色和配置权限 |
 | `GET /permissions` | 查看可分配的权限点 |
@@ -104,5 +108,13 @@ rm -f "$crm_cookie"
 ```json
 {"loginName":"zhangsan","password":"<设定员工密码>","status":"ACTIVE"}
 ```
+
+绑定或换绑飞书账号时，提交企业租户标识和飞书通讯录成员 ID。每位员工最多绑定一个账号，同一租户下的同一个成员已绑定其他员工时返回 409。相同绑定可重复提交，绑定时间保持原值。
+
+```json
+{"tenantKey":"<飞书租户标识>","userId":"<飞书通讯录 user_id>"}
+```
+
+接口保存绑定关系，由调用方提供已确认的飞书标识。查询返回 `employeeId`、`tenantKey`、`userId` 和 `boundAt`（UTC）。解绑成功返回 204。
 
 列表的 `page` 从 0 开始，`size` 上限为 100。更新部门和员工资料时，提交完整的资料字段。可空字段传 `null` 表示清除，状态省略时保留原值。在职员工必须有一个主部门。部门树、汇报链、权限分配和管理员有效性检查均由服务端执行。

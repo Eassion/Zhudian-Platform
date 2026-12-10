@@ -51,4 +51,8 @@ public final class EmployeeRequests {
             @NotBlank @Size(max = 128) String loginName,
             @Size(min = 12, max = 72) String password,
             @NotNull AccountStatus status) {}
+
+    public record FeishuAccountInput(
+            @NotBlank @Size(max = 128) String tenantKey,
+            @NotBlank @Size(max = 128) String userId) {}
 }

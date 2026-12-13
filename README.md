@@ -34,31 +34,26 @@ export CRM_DB_PASSWORD='<数据库密码>'
 ./mvnw spring-boot:run
 ```
 
-服务默认监听 `127.0.0.1:8080`，可由 `CRM_SERVER_ADDRESS` 和 `CRM_SERVER_PORT` 配置。API 使用 HTTP Basic，登录身份、账号状态和角色权限均取自 MySQL。组织架构写锁的范围是单个后端实例。
+服务默认监听 `127.0.0.1:8080`，可由 `CRM_SERVER_ADDRESS` 和 `CRM_SERVER_PORT` 配置。登录身份、账号状态和角色权限均取自 MySQL。组织架构写锁的范围是单个后端实例。
 
-已有 CRM 数据库升级时，在该库执行一次 `migrations/001-employee-feishu-account.sql`。新库直接使用 `organization-schema.sql` 初始化。
+已有 CRM 数据库按顺序执行 [migrations](migrations/) 中尚未应用的 SQL。双 Token 登录需要 `002-token-sessions.sql`。新库直接使用 `organization-schema.sql` 初始化。
 
-## 调用接口
+## 登录与续期
 
-接口前缀为 `/api/org`。查询使用 HTTP Basic。写操作还需先请求 `GET /api/org/csrf`，保存会话 Cookie，并在写请求中发送返回的 `headerName` 和 `token`。例如下面的命令会依次获取 CSRF token、查看部门树和创建华东销售部。示例需要 `jq`。
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/auth/csrf` | 返回 CSRF 请求头名称与值，并设置 CSRF Cookie |
+| `POST /api/auth/login` | 接收 `{"username":"登录名","password":"密码"}`，返回 `accessToken`、`username` 和 `sessionId`，并设置刷新 Cookie |
+| `POST /api/auth/refresh` | 使用刷新 Cookie 续期，返回新的 Access Token，并轮换 Refresh Token |
+| `POST /api/auth/logout` | 撤销当前会话并清除刷新 Cookie，返回 204 |
 
-```sh
-crm_api=http://127.0.0.1:8080/api/org
-crm_login='<数据库中已有的 CRM 登录名>'
-crm_cookie=$(mktemp)
+三个认证写接口都需携带 CSRF Cookie 和 `/api/auth/csrf` 返回的请求头。Access Token 有效期为 15 分钟。Refresh Token 仅通过 HttpOnly、SameSite=Strict 的 Cookie 传输，刷新会话自登录起最多 7 天。服务端只保存令牌的哈希，检测到已使用的 Refresh Token 再次提交时会撤销该会话。
 
-crm_csrf=$(curl -fsS -u "$crm_login" -c "$crm_cookie" "$crm_api/csrf")
-crm_header=$(printf '%s' "$crm_csrf" | jq -r '.headerName + ": " + .token')
+生产环境使用同源 HTTPS，反向代理转发 `/api/auth/` 和 `/api/org/`。如果 HTTPS 由反向代理终止，应配置 `SERVER_FORWARD_HEADERS_STRATEGY=framework`，并由代理覆盖受信的转发头，使后端正确设置 Secure Cookie。
 
-curl -fsS -u "$crm_login" "$crm_api/departments/tree"
-curl -fsS -u "$crm_login" -b "$crm_cookie" -H "$crm_header" \
-  -H 'Content-Type: application/json' -d '{"code":"EAST_SALES","name":"华东销售部","parentId":1}' \
-  "$crm_api/departments"
+## 组织接口
 
-rm -f "$crm_cookie"
-```
-
-用部门树里的实际 ID 替换示例的 `parentId`。顶层部门的 `parentId` 为 `null`。
+以下接口前缀为 `/api/org`。读写均发送 `Authorization: Bearer <accessToken>`。收到 401 时先尝试刷新，再使用新的 Access Token 重试。403 表示当前账号缺少操作权限。
 
 | 接口 | 用途 |
 | --- | --- |

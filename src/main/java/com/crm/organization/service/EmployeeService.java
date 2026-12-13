@@ -1,5 +1,6 @@
 package com.crm.organization.service;
 
+import com.crm.auth.AuthSessions;
 import com.crm.common.exception.ApiErrors;
 import com.crm.common.security.PasswordPolicy;
 import com.crm.common.web.Page;
@@ -33,10 +34,11 @@ public class EmployeeService {
     private final OrganizationWrites writes;
     private final DepartmentService departments;
     private final PasswordEncoder encoder;
+    private final AuthSessions sessions;
 
     EmployeeService(EmployeeRepository employees, AccountRepository accounts, RoleRepository roles,
                     OrganizationAccess access, OrganizationWrites writes, DepartmentService departments,
-                    PasswordEncoder encoder) {
+                    PasswordEncoder encoder, AuthSessions sessions) {
         this.employees = employees;
         this.accounts = accounts;
         this.roles = roles;
@@ -44,6 +46,7 @@ public class EmployeeService {
         this.writes = writes;
         this.departments = departments;
         this.encoder = encoder;
+        this.sessions = sessions;
     }
 
     // 在登录人的员工可见范围内应用筛选条件并分页查询。
@@ -96,6 +99,9 @@ public class EmployeeService {
                 }
             }
             employees.update(toEmployee(id, input, status));
+            if (employee.employmentStatus() == EmploymentStatus.ACTIVE && status != EmploymentStatus.ACTIVE) {
+                sessions.revokeEmployee(id);
+            }
             return detail(id);
         });
     }
@@ -138,6 +144,9 @@ public class EmployeeService {
                 accounts.update(existing.id(), username, hash, input.status());
                 if (input.status() == AccountStatus.ACTIVE && hash == null && !accounts.hasPassword(existing.id())) {
                     throw ApiErrors.badRequest("激活账号前需要设置密码");
+                }
+                if (hash != null || existing.status() != input.status() || !existing.loginName().equals(username)) {
+                    sessions.revokeAccount(existing.id());
                 }
             }
             return account(id);

@@ -1,0 +1,82 @@
+package com.crm.auth;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseCookie;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Duration;
+import java.util.Map;
+import java.util.Optional;
+
+@RestController
+@RequestMapping("/api/auth")
+class AuthController {
+    private static final String REFRESH_COOKIE = "CRM_REFRESH";
+    private final AuthSessions sessions;
+
+    AuthController(AuthSessions sessions) {
+        this.sessions = sessions;
+    }
+
+    @GetMapping("/csrf")
+    ResponseEntity<Map<String, String>> csrf(CsrfToken token) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(Map.of("headerName", token.getHeaderName(), "token", token.getToken()));
+    }
+
+    @PostMapping("/login")
+    ResponseEntity<Access> login(@Valid @RequestBody Login input,
+                                 @CookieValue(name = REFRESH_COOKIE, required = false) String refresh,
+                                 HttpServletRequest request) {
+        return sessionResponse(sessions.login(input.username().strip(), input.password(), refresh), request, false);
+    }
+
+    @PostMapping("/refresh")
+    ResponseEntity<Access> refresh(@CookieValue(name = REFRESH_COOKIE, required = false) String refresh,
+                                   HttpServletRequest request) {
+        return sessionResponse(sessions.refresh(refresh), request, true);
+    }
+
+    @PostMapping("/logout")
+    ResponseEntity<Void> logout(@CookieValue(name = REFRESH_COOKIE, required = false) String refresh,
+                                HttpServletRequest request) {
+        sessions.revoke(refresh);
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO, request)).build();
+    }
+
+    private ResponseEntity<Access> sessionResponse(Optional<AuthSessions.Tokens> tokens,
+                                                  HttpServletRequest request, boolean clearOnFailure) {
+        if (tokens.isEmpty()) {
+            var response = ResponseEntity.status(HttpStatus.UNAUTHORIZED).cacheControl(CacheControl.noStore());
+            if (clearOnFailure) response.header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO, request));
+            return response.build();
+        }
+        var pair = tokens.get();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.SET_COOKIE, cookie(pair.refreshToken(), pair.refreshLifetime(), request))
+                .body(new Access(pair.sessionId(), pair.username(), pair.accessToken()));
+    }
+
+    private String cookie(String value, Duration lifetime, HttpServletRequest request) {
+        return ResponseCookie.from(REFRESH_COOKIE, value)
+                .httpOnly(true).secure(request.isSecure()).sameSite("Strict")
+                .path("/api/auth").maxAge(lifetime).build().toString();
+    }
+
+    record Login(@NotBlank @Size(max = 128) String username, @NotBlank @Size(max = 72) String password) {}
+    record Access(String sessionId, String username, String accessToken) {}
+}

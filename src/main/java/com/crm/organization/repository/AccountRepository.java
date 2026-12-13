@@ -23,17 +23,6 @@ public class AccountRepository {
         this.employees = employees;
     }
 
-    public Optional<String> findActivePasswordHash(String loginName) {
-        var query = new MPJLambdaWrapper<>(AccountEntity.class)
-                .select(AccountEntity::getPasswordHash)
-                .innerJoin(EmployeeEntity.class, EmployeeEntity::getAccountId, AccountEntity::getId)
-                .eq(AccountEntity::getLoginName, loginName)
-                .eq(AccountEntity::getStatus, AccountStatus.ACTIVE)
-                .eq(EmployeeEntity::getEmploymentStatus, EmploymentStatus.ACTIVE)
-                .isNotNull(AccountEntity::getPasswordHash);
-        return Optional.ofNullable(accounts.selectJoinOne(AccountEntity.class, query)).map(AccountEntity::getPasswordHash);
-    }
-
     public Optional<Long> findActiveEmployeeId(String loginName) {
         var query = new MPJLambdaWrapper<>(EmployeeEntity.class)
                 .select(EmployeeEntity::getId)

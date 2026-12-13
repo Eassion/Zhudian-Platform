@@ -7,6 +7,7 @@ import com.crm.organization.vo.DepartmentNode;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -53,5 +54,12 @@ class DepartmentController {
     Department updateDepartment(Principal actor, @PathVariable @Positive long id,
                                 @Valid @RequestBody DepartmentInput input) {
         return departments.update(actor.getName(), id, input);
+    }
+
+    // 删除没有子部门、任职和授权关联的部门。
+    @DeleteMapping("/departments/{id}")
+    ResponseEntity<Void> deleteDepartment(Principal actor, @PathVariable @Positive long id) {
+        departments.delete(actor.getName(), id);
+        return ResponseEntity.noContent().build();
     }
 }

@@ -67,6 +67,7 @@ export CRM_DB_PASSWORD='<数据库密码>'
 | `GET /departments/tree` | 部门树，`includeDisabled=true` 可包含已停用部门 |
 | `GET /departments/{id}` | 部门详情 |
 | `POST /departments`、`PUT /departments/{id}` | 新建部门，修改上级、名称、排序及启用状态 |
+| `DELETE /departments/{id}` | 删除部门，成功返回 204。存在子部门（含停用）、员工任职或角色授权时返回 409，部门不存在时返回 404 |
 | `GET /employees`、`GET /employees/{id}` | 员工分页查询和详情，列表支持 `keyword`、`departmentId`、`status`、`page`、`size` |
 | `POST /employees`、`PUT /employees/{id}` | 建档和编辑资料、直属上级与在职状态。新建时可同时设置任职 |
 | `PUT /employees/{id}/departments` | 设置主部门和兼职部门 |

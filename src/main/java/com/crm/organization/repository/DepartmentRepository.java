@@ -64,6 +64,22 @@ public class DepartmentRepository {
                 .eq(DepartmentEntity::getId, department.id()));
     }
 
+    public boolean hasChildren(long id) {
+        return departments.exists(Wrappers.lambdaQuery(DepartmentEntity.class)
+                .eq(DepartmentEntity::getParentId, id));
+    }
+
+    public boolean hasAssignments(long id) {
+        return memberships.exists(Wrappers.lambdaQuery(EmployeeDepartmentEntity.class)
+                        .eq(EmployeeDepartmentEntity::getDepartmentId, id))
+                || grants.exists(Wrappers.lambdaQuery(EmployeeRoleEntity.class)
+                        .eq(EmployeeRoleEntity::getDepartmentId, id));
+    }
+
+    public boolean delete(long id) {
+        return departments.deleteById(id) == 1;
+    }
+
     public boolean hasActiveReferences(long id) {
         return departments.exists(Wrappers.lambdaQuery(DepartmentEntity.class)
                         .eq(DepartmentEntity::getParentId, id).eq(DepartmentEntity::getEnabled, true))

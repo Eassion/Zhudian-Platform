@@ -84,6 +84,22 @@ public class DepartmentService {
         });
     }
 
+    public void delete(String login, long id) {
+        writes.run(() -> {
+            access.requireCompany(access.employeeId(login), DEPARTMENT_MANAGE);
+            if (departments.hasChildren(id)) {
+                throw ApiErrors.conflict("该部门存在子部门，无法删除");
+            }
+            if (departments.hasAssignments(id)) {
+                throw ApiErrors.conflict("请先处理该部门的员工任职和角色授权");
+            }
+            if (!departments.delete(id)) {
+                throw ApiErrors.notFound("部门不存在");
+            }
+            return null;
+        });
+    }
+
     Department requireDepartment(long id) {
         return departments.findById(id).orElseThrow(() -> ApiErrors.notFound("部门不存在"));
     }

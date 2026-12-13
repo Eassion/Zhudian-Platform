@@ -9,10 +9,15 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
 import java.time.LocalDate;
+import java.util.Locale;
 import java.util.Set;
 
 public final class EmployeeRequests {
     private EmployeeRequests() {}
+
+    private static String normalizeEmail(String email) {
+        return email == null || email.isBlank() ? null : email.strip().toLowerCase(Locale.ROOT);
+    }
 
     public record EmployeeInput(
             @NotBlank @Size(max = 64) String employeeNo,
@@ -22,7 +27,11 @@ public final class EmployeeRequests {
             EmploymentStatus employmentStatus,
             LocalDate entryDate,
             @Size(max = 32) String phone,
-            @Email @Size(max = 254) String email) {}
+            @Email @Size(max = 254) String email) {
+        public EmployeeInput {
+            email = normalizeEmail(email);
+        }
+    }
 
     public record EmployeeCreate(
             @NotBlank @Size(max = 64) String employeeNo,
@@ -35,6 +44,10 @@ public final class EmployeeRequests {
             @Email @Size(max = 254) String email,
             @Positive Long primaryDepartmentId,
             Set<@NotNull @Positive Long> additionalDepartmentIds) {
+        public EmployeeCreate {
+            email = normalizeEmail(email);
+        }
+
         public EmployeeInput profile() {
             return new EmployeeInput(employeeNo, name, managerId, jobTitle, employmentStatus, entryDate, phone, email);
         }

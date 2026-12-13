@@ -40,10 +40,11 @@ public class AuthSessions {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Optional<Tokens> login(String username, String password, String previousRefresh) {
+    public Optional<Tokens> login(String identifier, boolean byEmail, String password, String previousRefresh) {
+        String lookup = byEmail ? " AND e.email = ?" : " AND a.login_name = ?";
         var account = jdbc.sql("SELECT a.id, a.login_name, a.password_hash " + ACTIVE_ACCOUNT
-                        + " AND a.login_name = ? FOR UPDATE")
-                .param(username).query((row, index) -> new Credentials(row.getLong("id"),
+                        + lookup + " FOR UPDATE")
+                .param(identifier).query((row, index) -> new Credentials(row.getLong("id"),
                         row.getString("login_name"), row.getString("password_hash"))).optional();
         if (password.getBytes(StandardCharsets.UTF_8).length > 72
                 || !passwords.matches(password, account.map(Credentials::passwordHash).orElse(dummyHash))

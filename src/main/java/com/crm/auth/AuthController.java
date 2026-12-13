@@ -3,6 +3,7 @@ package com.crm.auth;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
@@ -41,7 +42,8 @@ class AuthController {
     ResponseEntity<Access> login(@Valid @RequestBody Login input,
                                  @CookieValue(name = REFRESH_COOKIE, required = false) String refresh,
                                  HttpServletRequest request) {
-        return sessionResponse(sessions.login(input.username().strip(), input.password(), refresh), request, false);
+        return sessionResponse(sessions.login(input.username().strip(), "EMAIL".equals(input.loginType()),
+                input.password(), refresh), request, false);
     }
 
     @PostMapping("/refresh")
@@ -77,6 +79,8 @@ class AuthController {
                 .path("/api/auth").maxAge(lifetime).build().toString();
     }
 
-    record Login(@NotBlank @Size(max = 128) String username, @NotBlank @Size(max = 72) String password) {}
+    record Login(@Pattern(regexp = "ACCOUNT|EMAIL") String loginType,
+                 @NotBlank @Size(max = 254) String username,
+                 @NotBlank @Size(max = 72) String password) {}
     record Access(String sessionId, String username, String accessToken) {}
 }

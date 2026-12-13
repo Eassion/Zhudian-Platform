@@ -36,16 +36,23 @@ export CRM_DB_PASSWORD='<数据库密码>'
 
 服务默认监听 `127.0.0.1:8080`，可由 `CRM_SERVER_ADDRESS` 和 `CRM_SERVER_PORT` 配置。登录身份、账号状态和角色权限均取自 MySQL。组织架构写锁的范围是单个后端实例。
 
-已有 CRM 数据库按顺序执行 [migrations](migrations/) 中尚未应用的 SQL。双 Token 登录需要 `002-token-sessions.sql`。新库直接使用 `organization-schema.sql` 初始化。
+已有 CRM 数据库按顺序执行 [migrations](migrations/) 中尚未应用的 SQL。双 Token 登录需要 `002-token-sessions.sql`。邮箱登录需先运行 `003-employee-email-login.sql` 中的重复邮箱查询，处理冲突后再执行更新和建索引语句。员工邮箱去除首尾空格并转小写，允许多人留空。新库直接使用 `organization-schema.sql` 初始化。
 
 ## 登录与续期
 
 | 接口 | 用途 |
 | --- | --- |
 | `GET /api/auth/csrf` | 返回 CSRF 请求头名称与值，并设置 CSRF Cookie |
-| `POST /api/auth/login` | 接收 `{"username":"登录名","password":"密码"}`，返回 `accessToken`、`username` 和 `sessionId`，并设置刷新 Cookie |
+| `POST /api/auth/login` | 接收登录方式、账号或邮箱及密码，返回 `accessToken`、`username` 和 `sessionId`，并设置刷新 Cookie |
 | `POST /api/auth/refresh` | 使用刷新 Cookie 续期，返回新的 Access Token，并轮换 Refresh Token |
 | `POST /api/auth/logout` | 撤销当前会话并清除刷新 Cookie，返回 204 |
+
+登录页按所选 Tab 提交 `loginType`，两个 Tab 共用 `username` 字段和同一账号密码。省略 `loginType` 时按 `ACCOUNT` 登录。两种方式各自独立匹配，返回的 `username` 始终是账号登录名。
+
+| Tab | POST /api/auth/login 请求体 |
+| --- | --- |
+| 账号 | `{"loginType":"ACCOUNT","username":"zhangsan","password":"<密码>"}` |
+| 邮箱 | `{"loginType":"EMAIL","username":"zhangsan@example.com","password":"<密码>"}` |
 
 三个认证写接口都需携带 CSRF Cookie 和 `/api/auth/csrf` 返回的请求头。Access Token 有效期为 15 分钟。Refresh Token 仅通过 HttpOnly、SameSite=Strict 的 Cookie 传输，刷新会话自登录起最多 7 天。服务端只保存令牌的哈希，检测到已使用的 Refresh Token 再次提交时会撤销该会话。
 

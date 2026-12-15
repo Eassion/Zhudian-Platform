@@ -19,11 +19,17 @@ public class EmployeeEntity {
     private EmploymentStatus employmentStatus;
     private LocalDate entryDate;
     private String phone;
+    private boolean phoneStatus;
     private String email;
+
+    private Long createdBy;
+    private Long updatedBy;
 
     protected EmployeeEntity() {}
 
-    public EmployeeEntity(Employee input) {
+    public EmployeeEntity(Employee input, long actor) {
+        createdBy = actor;
+        updatedBy = actor;
         employeeNo = input.employeeNo();
         name = input.name();
         managerId = input.managerId();
@@ -32,6 +38,10 @@ public class EmployeeEntity {
         entryDate = input.entryDate();
         phone = input.phone();
         email = input.email();
+    }
+
+    public Long getUpdatedBy() {
+        return updatedBy;
     }
 
     public Long getId() {
@@ -75,6 +85,7 @@ public class EmployeeEntity {
     }
 
     public Employee toModel() {
-        return new Employee(id, employeeNo, name, managerId, jobTitle, employmentStatus, entryDate, phone, email);
+        return new Employee(id, employeeNo, name, managerId, jobTitle, employmentStatus, entryDate,
+                phoneStatus ? null : phone, email);
     }
 }

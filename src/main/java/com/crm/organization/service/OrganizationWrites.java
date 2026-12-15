@@ -1,6 +1,7 @@
 package com.crm.organization.service;
 
 import com.crm.common.exception.ApiErrors;
+import com.crm.organization.repository.RoleRepository;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -14,10 +15,20 @@ import java.util.function.Supplier;
 public class OrganizationWrites {
     private final ReentrantLock writeLock = new ReentrantLock(true);
     private final TransactionTemplate transaction;
+    private final RoleRepository roles;
 
-    OrganizationWrites(PlatformTransactionManager manager) {
+    OrganizationWrites(PlatformTransactionManager manager, RoleRepository roles) {
+        this.roles = roles;
         this.transaction = new TransactionTemplate(manager);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    // 先锁定同一条内置角色记录，再检查操作者和剩余超管，避免多个实例并发撤光权限。
+    public <T> T runIdentityChange(Supplier<T> action) {
+        return run(() -> {
+            roles.lockAdministratorRole();
+            return action.get();
+        });
     }
 
     public <T> T run(Supplier<T> action) {

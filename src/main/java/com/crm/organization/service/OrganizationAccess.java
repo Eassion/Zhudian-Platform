@@ -19,7 +19,6 @@ import java.util.Set;
 
 @Component
 public class OrganizationAccess {
-    static final String ADMIN_CODE = "ORG_ADMIN";
     static final String DEPARTMENT_READ = "org.department.read";
     static final String DEPARTMENT_MANAGE = "org.department.manage";
     static final String EMPLOYEE_READ = "org.employee.read";
@@ -44,24 +43,33 @@ public class OrganizationAccess {
     }
 
     void requireCompany(long employeeId, String permission) {
-        if (!roles.findCompanyPermissions(employeeId).contains(permission)) {
+        if (!roles.isActiveAdministrator(employeeId) && !roles.findCompanyPermissions(employeeId).contains(permission)) {
             throw ApiErrors.forbidden("缺少全公司权限 " + permission);
         }
     }
 
     void requireDelegable(long employeeId, Set<String> permissions) {
-        if (!roles.findCompanyPermissions(employeeId).containsAll(permissions)) {
+        if (!roles.isActiveAdministrator(employeeId) && !roles.findCompanyPermissions(employeeId).containsAll(permissions)) {
             throw ApiErrors.forbidden("只能管理自己拥有的全公司权限");
         }
     }
 
     void requireAdministrator(long employeeId) {
-        if (!roles.isActiveAdministrator(employeeId, ADMIN_CODE)) {
-            throw ApiErrors.forbidden("只有组织管理员可以配置员工登录账号");
+        if (!roles.isActiveAdministrator(employeeId)) {
+            throw ApiErrors.forbidden("此操作需要超级管理员权限");
+        }
+    }
+
+    void protectLastAdministrator(long employeeId) {
+        if (roles.isActiveAdministrator(employeeId) && !roles.hasOtherActiveAdministrator(employeeId)) {
+            throw ApiErrors.conflict("必须保留至少一名可登录的超级管理员");
         }
     }
 
     DepartmentScope scope(long employeeId, String permission) {
+        if (roles.isActiveAdministrator(employeeId)) {
+            return new DepartmentScope(true, Set.of());
+        }
         List<GrantScope> grants = roles.findEffectiveScopes(employeeId, permission);
         if (grants.isEmpty()) {
             throw ApiErrors.forbidden("缺少权限 " + permission);

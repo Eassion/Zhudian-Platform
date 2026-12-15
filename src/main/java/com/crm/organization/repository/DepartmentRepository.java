@@ -9,6 +9,7 @@ import com.crm.organization.entity.RoleEntity;
 import com.crm.organization.mapper.DepartmentMapper;
 import com.crm.organization.mapper.EmployeeDepartmentMapper;
 import com.crm.organization.mapper.EmployeeRoleMapper;
+import com.crm.organization.mapper.RoleMapper;
 import com.crm.organization.model.Department;
 import com.crm.organization.model.EmployeeModels.EmploymentStatus;
 import com.github.yulichang.wrapper.MPJLambdaWrapper;
@@ -22,11 +23,14 @@ public class DepartmentRepository {
     private final DepartmentMapper departments;
     private final EmployeeDepartmentMapper memberships;
     private final EmployeeRoleMapper grants;
+    private final RoleMapper roles;
 
-    DepartmentRepository(DepartmentMapper departments, EmployeeDepartmentMapper memberships, EmployeeRoleMapper grants) {
+    DepartmentRepository(DepartmentMapper departments, EmployeeDepartmentMapper memberships,
+                         EmployeeRoleMapper grants, RoleMapper roles) {
         this.departments = departments;
         this.memberships = memberships;
         this.grants = grants;
+        this.roles = roles;
     }
 
     public List<Department> findAll() {
@@ -47,14 +51,15 @@ public class DepartmentRepository {
         return Optional.ofNullable(departments.selectById(id)).map(DepartmentEntity::toModel);
     }
 
-    public long insert(Department department) {
-        var row = new DepartmentEntity(department);
+    public long insert(Department department, long actor) {
+        var row = new DepartmentEntity(department, actor);
         departments.insert(row);
         return row.getId();
     }
 
-    public void update(Department department) {
+    public void update(Department department, long actor) {
         departments.update(Wrappers.lambdaUpdate(DepartmentEntity.class)
+                .set(DepartmentEntity::getUpdatedBy, actor)
                 .set(DepartmentEntity::getParentId, department.parentId())
                 .set(DepartmentEntity::getCode, department.code())
                 .set(DepartmentEntity::getName, department.name())
@@ -72,6 +77,8 @@ public class DepartmentRepository {
     public boolean hasAssignments(long id) {
         return memberships.exists(Wrappers.lambdaQuery(EmployeeDepartmentEntity.class)
                         .eq(EmployeeDepartmentEntity::getDepartmentId, id))
+                || roles.exists(Wrappers.lambdaQuery(RoleEntity.class)
+                        .eq(RoleEntity::getDepartmentId, id))
                 || grants.exists(Wrappers.lambdaQuery(EmployeeRoleEntity.class)
                         .eq(EmployeeRoleEntity::getDepartmentId, id));
     }

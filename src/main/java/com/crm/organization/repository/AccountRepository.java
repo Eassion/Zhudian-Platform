@@ -60,8 +60,9 @@ public class AccountRepository {
                 .eq(AccountEntity::getId, accountId));
     }
 
-    public void linkToEmployee(long accountId, long employeeId) {
+    public void linkToEmployee(long accountId, long employeeId, long actor) {
         employees.update(Wrappers.lambdaUpdate(EmployeeEntity.class)
+                .set(EmployeeEntity::getUpdatedBy, actor)
                 .set(EmployeeEntity::getAccountId, accountId).eq(EmployeeEntity::getId, employeeId));
     }
 }

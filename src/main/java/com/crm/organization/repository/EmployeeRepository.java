@@ -91,21 +91,24 @@ public class EmployeeRepository {
         feishuAccounts.deleteById(employeeId);
     }
 
-    public long insert(Employee employee) {
-        var row = new EmployeeEntity(employee);
+    public long insert(Employee employee, long actor) {
+        var row = new EmployeeEntity(employee, actor);
         employees.insert(row);
         return row.getId();
     }
 
-    public void update(Employee employee) {
+    public void update(Employee employee, long actor) {
         employees.update(Wrappers.lambdaUpdate(EmployeeEntity.class)
+                .set(EmployeeEntity::getUpdatedBy, actor)
                 .set(EmployeeEntity::getEmployeeNo, employee.employeeNo())
                 .set(EmployeeEntity::getName, employee.name())
                 .set(EmployeeEntity::getManagerId, employee.managerId())
                 .set(EmployeeEntity::getJobTitle, employee.jobTitle())
                 .set(EmployeeEntity::getEmploymentStatus, employee.employmentStatus())
                 .set(EmployeeEntity::getEntryDate, employee.entryDate())
-                .set(EmployeeEntity::getPhone, employee.phone())
+                // 隐藏号码的查询结果为 null，回传空值时保留原号码。
+                .set(employee.phone() != null && !employee.phone().isBlank(), EmployeeEntity::getPhone, employee.phone())
+                .setSql(employee.phone() == null || employee.phone().isBlank(), "phone = IF(phone_status, phone, NULL)")
                 .set(EmployeeEntity::getEmail, employee.email())
                 .eq(EmployeeEntity::getId, employee.id()));
     }

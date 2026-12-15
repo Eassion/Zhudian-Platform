@@ -16,15 +16,24 @@ public class DepartmentEntity {
     private boolean enabled;
     private int sortOrder;
 
+    private Long createdBy;
+    private Long updatedBy;
+
     protected DepartmentEntity() {}
 
-    public DepartmentEntity(Department input) {
+    public DepartmentEntity(Department input, long actor) {
+        createdBy = actor;
+        updatedBy = actor;
         parentId = input.parentId();
         code = input.code();
         name = input.name();
         description = input.description();
         enabled = input.enabled();
         sortOrder = input.sortOrder();
+    }
+
+    public Long getUpdatedBy() {
+        return updatedBy;
     }
 
     public Long getId() {

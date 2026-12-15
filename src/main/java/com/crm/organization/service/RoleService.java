@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static com.crm.organization.model.RoleModels.*;
 import static com.crm.organization.service.OrganizationAccess.*;
@@ -66,7 +67,7 @@ public class RoleService {
             }
             validatePermissions(actor, input.permissionCodes());
             long id = roles.insertRole(code, input.name().trim(), input.description(),
-                    false, input.enabled() == null || input.enabled());
+                    false, input.enabled() == null || input.enabled(), actor);
             savePermissions(id, input.permissionCodes());
             return detail(id);
         });
@@ -87,7 +88,7 @@ public class RoleService {
             access.requireDelegable(actor, roles.findRolePermissions(id));
             validatePermissions(actor, input.permissionCodes());
             boolean enabled = input.enabled() == null ? role.enabled() : input.enabled();
-            roles.updateRole(id, input.name().trim(), input.description(), enabled);
+            roles.updateRole(id, input.name().trim(), input.description(), enabled, actor);
             savePermissions(id, input.permissionCodes());
             return detail(id);
         });
@@ -103,7 +104,7 @@ public class RoleService {
 
     // 校验员工状态、角色、权限分配资格和生效范围后保存授权。
     public Grant grant(String login, long employeeId, GrantInput input) {
-        return writes.run(() -> {
+        return writes.runIdentityChange(() -> {
             long actor = access.employeeId(login);
             access.requireCompany(actor, ROLE_ASSIGN);
             Employee employee = employees.requireEmployee(employeeId);
@@ -123,7 +124,7 @@ public class RoleService {
 
     // 校验角色分配的归属和操作人的权限，再撤销这条分配。
     public void revoke(String login, long employeeId, long grantId) {
-        writes.run(() -> {
+        writes.runIdentityChange(() -> {
             long actor = access.employeeId(login);
             access.requireCompany(actor, ROLE_ASSIGN);
             Grant grant = requireGrant(employeeId, grantId);
@@ -131,6 +132,10 @@ public class RoleService {
             access.requireDelegable(actor, roles.findRolePermissions(role.id()));
             if (role.builtin()) {
                 access.requireAdministrator(actor);
+            }
+            if (role.administrator()) {
+                access.protectLastAdministrator(employeeId);
+                employees.requireOrdinaryMembership(employeeId);
             }
             roles.removeGrant(grantId);
             return null;
@@ -147,7 +152,7 @@ public class RoleService {
                 throw ApiErrors.badRequest("部门范围授权需要指定部门");
             }
             if (role.builtin()) {
-                throw ApiErrors.badRequest("内置组织管理员角色使用全公司范围");
+                throw ApiErrors.badRequest("内置角色使用全公司范围");
             }
             departments.requireEnabled(input.departmentId());
         }
@@ -163,7 +168,11 @@ public class RoleService {
     }
 
     private RoleDetail detail(long id) {
-        return new RoleDetail(requireRole(id), roles.findRolePermissions(id));
+        Role role = requireRole(id);
+        Set<String> permissions = role.administrator()
+                ? roles.findPermissions().stream().map(Permission::code).collect(Collectors.toSet())
+                : roles.findRolePermissions(id);
+        return new RoleDetail(role, permissions);
     }
 
     private void validatePermissions(long actor, Set<String> permissionCodes) {

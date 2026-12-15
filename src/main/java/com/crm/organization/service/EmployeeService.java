@@ -72,33 +72,37 @@ public class EmployeeService {
     // 校验直属上级和任职要求，将员工档案与部门关系写入同一个事务。
     public EmployeeDetail create(String login, EmployeeCreate input) {
         return writes.run(() -> {
-            access.requireCompany(access.employeeId(login), EMPLOYEE_MANAGE);
+            long actor = access.employeeId(login);
+            access.requireCompany(actor, EMPLOYEE_MANAGE);
             EmployeeInput profile = input.profile();
             EmploymentStatus status = defaultStatus(profile, EmploymentStatus.PENDING);
             if (profile.managerId() != null) {
                 requireEmployee(profile.managerId());
             }
-            long id = employees.insert(toEmployee(0, profile, status));
-            replaceDepartments(id, status, input.departments());
+            long id = employees.insert(toEmployee(0, profile, status), actor);
+            replaceDepartments(id, status, input.departments(), false);
             return detail(id);
         });
     }
 
     // 校验汇报链和在职要求后更新员工档案。
     public EmployeeDetail update(String login, long id, EmployeeInput input) {
-        return writes.run(() -> {
+        return writes.runIdentityChange(() -> {
             long actor = access.employeeId(login);
             access.requireCompany(actor, EMPLOYEE_MANAGE);
             Employee employee = requireEmployee(id);
+            boolean administrator = checkAdministratorEdit(actor, id);
             EmploymentStatus status = defaultStatus(input, employee.employmentStatus());
             HierarchyChecks.checkHierarchy(id, input.managerId(), manager -> requireEmployee(manager).managerId());
             if (status == EmploymentStatus.ACTIVE) {
-                validateActiveMembership(employees.findMemberships(id));
+                validateActiveMembership(employees.findMemberships(id), administrator);
                 if (employee.employmentStatus() != EmploymentStatus.ACTIVE) {
                     access.requireDelegable(actor, roles.findAssignedPermissions(id));
                 }
+            } else if (administrator) {
+                access.protectLastAdministrator(id);
             }
-            employees.update(toEmployee(id, input, status));
+            employees.update(toEmployee(id, input, status), actor);
             if (employee.employmentStatus() == EmploymentStatus.ACTIVE && status != EmploymentStatus.ACTIVE) {
                 sessions.revokeEmployee(id);
             }
@@ -108,9 +112,11 @@ public class EmployeeService {
 
     // 在事务内调整员工的主部门和兼职部门，并校验在职员工的主部门要求。
     public EmployeeDetail replaceDepartments(String login, long id, EmployeeDepartments input) {
-        return writes.run(() -> {
-            access.requireCompany(access.employeeId(login), EMPLOYEE_MANAGE);
-            replaceDepartments(id, requireEmployee(id).employmentStatus(), input);
+        return writes.runIdentityChange(() -> {
+            long actor = access.employeeId(login);
+            access.requireCompany(actor, EMPLOYEE_MANAGE);
+            boolean administrator = checkAdministratorEdit(actor, id);
+            replaceDepartments(id, requireEmployee(id).employmentStatus(), input, administrator);
             return detail(id);
         });
     }
@@ -129,8 +135,9 @@ public class EmployeeService {
             throw ApiErrors.badRequest("密码至少需要 12 个字符，且 UTF-8 编码不能超过 72 字节");
         }
         String hash = input.password() == null ? null : encoder.encode(input.password());
-        return writes.run(() -> {
-            access.requireAdministrator(access.employeeId(login));
+        return writes.runIdentityChange(() -> {
+            long actor = access.employeeId(login);
+            access.requireAdministrator(actor);
             requireEmployee(id);
             Account existing = accounts.findForEmployee(id).orElse(null);
             String username = input.loginName().trim();
@@ -139,8 +146,11 @@ public class EmployeeService {
                     throw ApiErrors.badRequest("开通账号时需要设置密码");
                 }
                 long accountId = accounts.insert(username, hash, input.status());
-                accounts.linkToEmployee(accountId, id);
+                accounts.linkToEmployee(accountId, id, actor);
             } else {
+                if (input.status() != AccountStatus.ACTIVE) {
+                    access.protectLastAdministrator(id);
+                }
                 accounts.update(existing.id(), username, hash, input.status());
                 if (input.status() == AccountStatus.ACTIVE && hash == null && !accounts.hasPassword(existing.id())) {
                     throw ApiErrors.badRequest("激活账号前需要设置密码");
@@ -162,7 +172,7 @@ public class EmployeeService {
     }
 
     public FeishuAccount bindFeishuAccount(String login, long id, FeishuAccountInput input) {
-        return writes.run(() -> {
+        return writes.runIdentityChange(() -> {
             lockEmployeeForFeishuChange(login, id);
             try {
                 return employees.saveFeishuAccount(id, input.tenantKey().strip(), input.userId().strip());
@@ -173,15 +183,25 @@ public class EmployeeService {
     }
 
     public void unbindFeishuAccount(String login, long id) {
-        writes.run(() -> {
+        writes.runIdentityChange(() -> {
             lockEmployeeForFeishuChange(login, id);
             employees.deleteFeishuAccount(id);
             return null;
         });
     }
 
+    private boolean checkAdministratorEdit(long actor, long id) {
+        boolean administrator = roles.hasAdministratorGrant(id);
+        if (administrator) {
+            access.requireAdministrator(actor);
+        }
+        return administrator;
+    }
+
     private void lockEmployeeForFeishuChange(String login, long id) {
-        access.requireCompany(access.employeeId(login), EMPLOYEE_MANAGE);
+        long actor = access.employeeId(login);
+        access.requireCompany(actor, EMPLOYEE_MANAGE);
+        checkAdministratorEdit(actor, id);
         // 先锁住员工记录，使首次绑定和解绑在多个后端实例之间也能串行执行。
         if (!employees.lockById(id)) {
             throw ApiErrors.notFound("员工不存在");
@@ -201,7 +221,7 @@ public class EmployeeService {
         return new EmployeeDetail(requireEmployee(id), employees.findMemberships(id));
     }
 
-    private void replaceDepartments(long id, EmploymentStatus status, EmployeeDepartments input) {
+    private void replaceDepartments(long id, EmploymentStatus status, EmployeeDepartments input, boolean administrator) {
         Long primary = input.primaryDepartmentId();
         var desired = new LinkedHashSet<Long>();
         if (input.additionalDepartmentIds() != null) {
@@ -210,7 +230,7 @@ public class EmployeeService {
         if (primary != null && !desired.add(primary)) {
             throw ApiErrors.badRequest("主部门不能重复出现在兼职部门中");
         }
-        if (status == EmploymentStatus.ACTIVE && primary == null) {
+        if (status == EmploymentStatus.ACTIVE && primary == null && !(administrator && desired.isEmpty())) {
             throw ApiErrors.conflict("在职员工必须有一个主部门");
         }
         List<Membership> current = employees.findMemberships(id);
@@ -241,7 +261,16 @@ public class EmployeeService {
         }
     }
 
-    private void validateActiveMembership(List<Membership> memberships) {
+    void requireOrdinaryMembership(long id) {
+        if (requireEmployee(id).employmentStatus() == EmploymentStatus.ACTIVE) {
+            validateActiveMembership(employees.findMemberships(id), false);
+        }
+    }
+
+    private void validateActiveMembership(List<Membership> memberships, boolean administrator) {
+        if (administrator && memberships.isEmpty()) {
+            return;
+        }
         if (memberships.stream().noneMatch(Membership::primary)) {
             throw ApiErrors.conflict("在职员工必须有一个主部门");
         }

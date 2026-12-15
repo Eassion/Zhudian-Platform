@@ -16,10 +16,16 @@ public class RoleEntity {
     @TableField("is_builtin")
     private boolean builtin;
     private boolean enabled;
+    private Long departmentId;
+
+    private Long createdBy;
+    private Long updatedBy;
 
     protected RoleEntity() {}
 
-    public RoleEntity(String code, String name, String description, boolean builtin, boolean enabled) {
+    public RoleEntity(String code, String name, String description, boolean builtin, boolean enabled, long actor) {
+        createdBy = actor;
+        updatedBy = actor;
         this.code = code;
         this.name = name;
         this.description = description;
@@ -27,8 +33,16 @@ public class RoleEntity {
         this.enabled = enabled;
     }
 
+    public Long getUpdatedBy() {
+        return updatedBy;
+    }
+
     public Long getId() {
         return id;
+    }
+
+    public Long getDepartmentId() {
+        return departmentId;
     }
 
     public String getCode() {

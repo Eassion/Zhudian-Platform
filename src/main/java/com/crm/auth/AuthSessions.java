@@ -40,7 +40,8 @@ public class AuthSessions {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Optional<Tokens> login(String identifier, boolean byEmail, String password, String previousRefresh) {
+    public Optional<Tokens> login(String identifier, boolean byEmail, String password,
+                                  String clientId, String previousRefresh) {
         String lookup = byEmail ? " AND e.email = ?" : " AND a.login_name = ?";
         var account = jdbc.sql("SELECT a.id, a.login_name, a.password_hash " + ACTIVE_ACCOUNT
                         + lookup + " FOR UPDATE")
@@ -59,6 +60,8 @@ public class AuthSessions {
 
         var keys = new GeneratedKeyHolder();
         var actor = account.get();
+        jdbc.sql("UPDATE iam_account SET login_type = ?, client_id = ? WHERE id = ?")
+                .params(byEmail ? "EMAIL" : "ACCOUNT", clientId, actor.id()).update();
         jdbc.sql("INSERT INTO iam_session (account_id, expires_at) VALUES (?, ?)")
                 .params(actor.id(), expires).update(keys, "id");
         return Optional.of(issue(keys.getKey().longValue(), actor.username(), now, expires));

@@ -4,16 +4,25 @@
 -- iam_account 保存登录身份、密码哈希及账号状态。
 -- DATETIME(6) 按 UTC 保存，应用的 MySQL 连接会话统一使用 +00:00。
 
+-- 初始化文件按 UTF-8 保存，显式设置导入会话的字符集。
+SET NAMES utf8mb4;
+SET time_zone = '+00:00';
+
 CREATE TABLE iam_account (
     id          BIGINT       NOT NULL AUTO_INCREMENT,
     login_name  VARCHAR(128) NOT NULL,
     password_hash VARCHAR(255),
     status      VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
+    is_freeze   BOOLEAN GENERATED ALWAYS AS (status = 'FROZEN') VIRTUAL,
+    active      BOOLEAN GENERATED ALWAYS AS (status = 'ACTIVE') VIRTUAL,
+    login_type  VARCHAR(16)  COMMENT '最近一次成功登录方式',
+    client_id   VARCHAR(255) COMMENT '最近一次成功登录的终端 ID',
     created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (id),
     UNIQUE KEY uq_iam_account_login_name (login_name),
     CHECK (TRIM(login_name) <> ''),
+    CHECK (login_type IN ('ACCOUNT', 'EMAIL')),
     CHECK (status IN ('PENDING', 'ACTIVE', 'FROZEN', 'DISABLED'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
@@ -37,39 +46,35 @@ CREATE TABLE iam_session_token (
     FOREIGN KEY (session_id) REFERENCES iam_session (id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
-CREATE TABLE org_department (
-    id          BIGINT       NOT NULL AUTO_INCREMENT,
-    parent_id   BIGINT,
-    code        VARCHAR(64)  NOT NULL,
-    name        VARCHAR(128) NOT NULL,
-    description TEXT,
-    enabled     BOOLEAN      NOT NULL DEFAULT TRUE,
-    sort_order  INT          NOT NULL DEFAULT 0,
-    created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-    updated_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-    PRIMARY KEY (id),
-    UNIQUE KEY uq_org_department_code (code),
-    UNIQUE KEY uq_org_department_sibling_name (parent_id, name),
-    -- 顶层部门的 parent_id 为空，需要单独去重。
-    UNIQUE KEY uq_org_department_root_name ((CASE WHEN parent_id IS NULL THEN name END)),
-    KEY idx_org_department_tree (parent_id, sort_order, id),
-    FOREIGN KEY (parent_id) REFERENCES org_department (id),
-    CHECK (TRIM(code) <> ''),
-    CHECK (TRIM(name) <> ''),
-    CHECK (enabled IN (FALSE, TRUE))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
-
+-- 先建员工表，以便部门、角色和审计字段引用员工。
 CREATE TABLE org_employee (
     id                BIGINT       NOT NULL AUTO_INCREMENT,
     account_id        BIGINT,
     employee_no       VARCHAR(64)  NOT NULL,
     name              VARCHAR(128) NOT NULL,
+    pinyin            VARCHAR(512),
+    sex               VARCHAR(32)  COMMENT '性别选项编码',
+    birthday          DATE,
+    avatar            VARCHAR(2048) COMMENT '头像文件地址',
+    signature         VARCHAR(2048) COMMENT '签名图片地址',
+    description       LONGTEXT     COMMENT '个人介绍',
     manager_id        BIGINT,
     job_title         VARCHAR(128),
+    level_code        VARCHAR(64)  COMMENT '组织层级选项编码',
     employment_status VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
     entry_date        DATE,
     phone             VARCHAR(32),
+    phone_status      BOOLEAN      NOT NULL DEFAULT FALSE COMMENT '是否隐藏手机号',
     email             VARCHAR(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_ci,
+    user_area         VARCHAR(128),
+    user_language     VARCHAR(64),
+    user_time_zone    VARCHAR(64),
+    biz_type          VARCHAR(64),
+    is_hecom_staff    BOOLEAN      NOT NULL DEFAULT FALSE COMMENT '是否红圈员工',
+    is_outer          BOOLEAN      NOT NULL DEFAULT FALSE COMMENT '是否为外部协作',
+    outer_name        VARCHAR(128),
+    created_by        BIGINT,
+    updated_by        BIGINT,
     created_at        DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at        DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (id),
@@ -79,9 +84,100 @@ CREATE TABLE org_employee (
     KEY idx_org_employee_manager (manager_id),
     FOREIGN KEY (account_id) REFERENCES iam_account (id),
     FOREIGN KEY (manager_id) REFERENCES org_employee (id),
+    FOREIGN KEY (created_by) REFERENCES org_employee (id),
+    FOREIGN KEY (updated_by) REFERENCES org_employee (id),
     CHECK (TRIM(employee_no) <> ''),
     CHECK (TRIM(name) <> ''),
+    CHECK (phone_status IN (FALSE, TRUE)),
+    CHECK (is_hecom_staff IN (FALSE, TRUE)),
+    CHECK (is_outer IN (FALSE, TRUE)),
     CHECK (employment_status IN ('PENDING', 'ACTIVE', 'LEFT'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+-- 财务资料按员工一对一保存，普通员工查询无需读取银行信息。
+CREATE TABLE org_employee_finance (
+    employee_id                   BIGINT NOT NULL,
+    bank_account                  VARCHAR(128) COMMENT '银行账号，保留前导零',
+    bank                          VARCHAR(255) COMMENT '开户行',
+    loan_amount                   DECIMAL(19,2) NOT NULL DEFAULT 0 COMMENT '累计备用金借款',
+    refund_amount                 DECIMAL(19,2) NOT NULL DEFAULT 0 COMMENT '累计备用金退还',
+    accumulative_deduction_amount DECIMAL(19,2) NOT NULL DEFAULT 0 COMMENT '累计报销抵扣',
+    balance                       DECIMAL(21,2) GENERATED ALWAYS AS
+        (loan_amount - refund_amount - accumulative_deduction_amount) STORED,
+    PRIMARY KEY (employee_id),
+    FOREIGN KEY (employee_id) REFERENCES org_employee (id),
+    CHECK (loan_amount >= 0 AND refund_amount >= 0 AND accumulative_deduction_amount >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE org_employee_follow_up (
+    employee_id BIGINT NOT NULL,
+    follower_id BIGINT NOT NULL,
+    PRIMARY KEY (employee_id, follower_id),
+    FOREIGN KEY (employee_id) REFERENCES org_employee (id) ON DELETE CASCADE,
+    FOREIGN KEY (follower_id) REFERENCES org_employee (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE org_department (
+    id          BIGINT       NOT NULL AUTO_INCREMENT,
+    parent_id   BIGINT,
+    code        VARCHAR(64)  NOT NULL,
+    name        VARCHAR(128) NOT NULL,
+    description TEXT,
+    dept_type   VARCHAR(64)  COMMENT '组织类型',
+    biz_type    VARCHAR(64),
+    owner_id    BIGINT       COMMENT '部门所有人（员工 ID）',
+    is_outer    BOOLEAN      NOT NULL DEFAULT FALSE,
+    outer_name  VARCHAR(128),
+    im_group_id VARCHAR(255),
+    im_group_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    enabled     BOOLEAN      NOT NULL DEFAULT TRUE,
+    sort_order  INT          NOT NULL DEFAULT 0,
+    created_by  BIGINT,
+    updated_by  BIGINT,
+    created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_org_department_code (code),
+    UNIQUE KEY uq_org_department_sibling_name (parent_id, name),
+    -- 顶层部门的 parent_id 为空，需要单独去重。
+    UNIQUE KEY uq_org_department_root_name ((CASE WHEN parent_id IS NULL THEN name END)),
+    KEY idx_org_department_tree (parent_id, sort_order, id),
+    FOREIGN KEY (parent_id) REFERENCES org_department (id),
+    FOREIGN KEY (owner_id) REFERENCES org_employee (id),
+    FOREIGN KEY (created_by) REFERENCES org_employee (id),
+    FOREIGN KEY (updated_by) REFERENCES org_employee (id),
+    CHECK (is_outer IN (FALSE, TRUE)),
+    CHECK (im_group_enabled IN (FALSE, TRUE)),
+    CHECK (TRIM(code) <> ''),
+    CHECK (TRIM(name) <> ''),
+    CHECK (enabled IN (FALSE, TRUE))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+-- 节点级别由完整部门树推导，移动部门后子树的级别随之改变。
+CREATE SQL SECURITY INVOKER VIEW org_department_hierarchy AS
+WITH RECURSIVE tree (id, parent_id, org_level) AS (
+    SELECT id, parent_id, 1 FROM org_department WHERE parent_id IS NULL
+    UNION ALL
+    SELECT d.id, d.parent_id, t.org_level + 1
+    FROM org_department d JOIN tree t ON d.parent_id = t.id
+)
+SELECT id, parent_id, org_level FROM tree;
+
+-- 主管、跟进人均可多选，不隐含任职或权限授予。
+CREATE TABLE org_department_manager (
+    department_id BIGINT NOT NULL,
+    employee_id   BIGINT NOT NULL,
+    PRIMARY KEY (department_id, employee_id),
+    FOREIGN KEY (department_id) REFERENCES org_department (id) ON DELETE CASCADE,
+    FOREIGN KEY (employee_id) REFERENCES org_employee (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE org_department_follow_up (
+    department_id BIGINT NOT NULL,
+    follower_id   BIGINT NOT NULL,
+    PRIMARY KEY (department_id, follower_id),
+    FOREIGN KEY (department_id) REFERENCES org_department (id) ON DELETE CASCADE,
+    FOREIGN KEY (follower_id) REFERENCES org_employee (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE org_employee_feishu_account (
@@ -115,15 +211,39 @@ CREATE TABLE iam_role (
     name        VARCHAR(128) NOT NULL,
     description TEXT,
     is_builtin  BOOLEAN      NOT NULL DEFAULT FALSE,
+    is_sys      TINYINT      NOT NULL DEFAULT (is_builtin) COMMENT '是否系统预置',
+    role_type   INT          COMMENT '角色类型编码',
+    business_name VARCHAR(128) COMMENT '业务权限对象',
+    biz_type    VARCHAR(64),
+    department_id BIGINT     COMMENT '角色所属部门，与授权范围独立',
+    owner_id    BIGINT,
+    is_outer    BOOLEAN      NOT NULL DEFAULT FALSE,
+    outer_name  VARCHAR(128),
     enabled     BOOLEAN      NOT NULL DEFAULT TRUE,
+    created_by  BIGINT,
+    updated_by  BIGINT,
     created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (id),
     UNIQUE KEY uq_iam_role_code (code),
+    FOREIGN KEY (department_id) REFERENCES org_department (id),
+    FOREIGN KEY (owner_id) REFERENCES org_employee (id),
+    FOREIGN KEY (created_by) REFERENCES org_employee (id),
+    FOREIGN KEY (updated_by) REFERENCES org_employee (id),
+    CHECK (is_sys IN (0, 1)),
+    CHECK (is_outer IN (FALSE, TRUE)),
     CHECK (TRIM(code) <> ''),
     CHECK (TRIM(name) <> ''),
     CHECK (is_builtin IN (FALSE, TRUE)),
     CHECK (enabled IN (FALSE, TRUE))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE iam_role_follow_up (
+    role_id     BIGINT NOT NULL,
+    follower_id BIGINT NOT NULL,
+    PRIMARY KEY (role_id, follower_id),
+    FOREIGN KEY (role_id) REFERENCES iam_role (id) ON DELETE CASCADE,
+    FOREIGN KEY (follower_id) REFERENCES org_employee (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- 权限点由应用发布，企业管理员在角色配置时选择这些权限点。
@@ -216,6 +336,11 @@ INSERT INTO iam_permission (code, name, supports_department_scope) VALUES
     ('org.role.manage', '维护角色和角色权限', FALSE),
     ('org.role.assign', '为员工分配或撤销角色', FALSE);
 
+-- 首次启动时由后端为全新库创建首个超管，密码不写入脚本。
+-- 超管按内置身份获得所有权限，无需在 iam_role_permission 中逐项维护。
+INSERT INTO iam_role (code, name, description, is_builtin, is_sys, enabled)
+VALUES ('ORG_ADMIN', '超级管理员', '拥有全部业务权限和全公司数据范围', TRUE, 1, TRUE);
+
 -- Java 服务中的事务规则
 --
 -- 同一个后端实例通过 Java 写锁串行处理组织架构写入。锁覆盖完整的数据库事务。
@@ -224,7 +349,8 @@ INSERT INTO iam_permission (code, name, supports_department_scope) VALUES
 -- 部门移动通过递归检查祖先链，禁止将部门挂到自身或其任意后代。
 -- 直属上级变更同样检查汇报链。
 --
--- 员工入职、调岗和移除部门关系时，在同一事务内确保在职员工恰好有一个主部门。
+-- 普通在职员工必须恰好有一个主部门。全公司超管可以完全没有部门。
+-- 冻结、停用、离职和撤权后须保留至少一名能登录的超管。
 -- 调岗先清除原主部门标记，再设置新主部门。
 -- 停用部门前先处理其启用的下级、在职任职关系和有效的部门范围授权。
 -- 员工离职后保留档案和历史引用，其角色授权立即失效。

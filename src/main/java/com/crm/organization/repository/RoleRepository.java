@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
+import static com.crm.organization.model.RoleModels.ADMIN_CODE;
+
 @Repository
 public class RoleRepository {
     private final RoleMapper roles;
@@ -51,14 +53,15 @@ public class RoleRepository {
         return Optional.ofNullable(roles.selectById(id)).map(RoleEntity::toModel);
     }
 
-    public long insertRole(String code, String name, String description, boolean builtin, boolean enabled) {
-        var role = new RoleEntity(code, name, description, builtin, enabled);
+    public long insertRole(String code, String name, String description, boolean builtin, boolean enabled, long actor) {
+        var role = new RoleEntity(code, name, description, builtin, enabled, actor);
         roles.insert(role);
         return role.getId();
     }
 
-    public void updateRole(long id, String name, String description, boolean enabled) {
+    public void updateRole(long id, String name, String description, boolean enabled, long actor) {
         roles.update(Wrappers.lambdaUpdate(RoleEntity.class)
+                .set(RoleEntity::getUpdatedBy, actor)
                 .set(RoleEntity::getName, name).set(RoleEntity::getDescription, description)
                 .set(RoleEntity::getEnabled, enabled).eq(RoleEntity::getId, id));
     }
@@ -120,20 +123,53 @@ public class RoleRepository {
         return findEmployeePermissions(employeeId, true);
     }
 
-    public boolean isActiveAdministrator(long employeeId, String roleCode) {
-        var query = new MPJLambdaWrapper<>(EmployeeRoleEntity.class)
+    public long lockAdministratorRole() {
+        RoleEntity role = roles.selectOne(Wrappers.lambdaQuery(RoleEntity.class)
+                .select(RoleEntity::getId)
+                .eq(RoleEntity::getCode, ADMIN_CODE)
+                .eq(RoleEntity::getBuiltin, true)
+                .eq(RoleEntity::getEnabled, true)
+                .last("FOR UPDATE"));
+        if (role == null) {
+            throw new IllegalStateException("缺少启用的内置超级管理员角色，请检查数据库初始化");
+        }
+        return role.getId();
+    }
+
+    // 账号冻结、员工离职时仍保留角色关系，但不计入可登录的超管。
+    public boolean hasAdministratorGrant(long employeeId) {
+        return grants.selectJoinCount(administratorGrants()
+                .eq(EmployeeRoleEntity::getEmployeeId, employeeId)) > 0;
+    }
+
+    public boolean isActiveAdministrator(long employeeId) {
+        return grants.selectJoinCount(activeAdministrators()
+                .eq(EmployeeRoleEntity::getEmployeeId, employeeId)) > 0;
+    }
+
+    public boolean hasOtherActiveAdministrator(long employeeId) {
+        return grants.selectJoinCount(activeAdministrators()
+                .ne(EmployeeRoleEntity::getEmployeeId, employeeId)) > 0;
+    }
+
+    private MPJLambdaWrapper<EmployeeRoleEntity> administratorGrants() {
+        return new MPJLambdaWrapper<>(EmployeeRoleEntity.class)
+                .innerJoin(RoleEntity.class, RoleEntity::getId, EmployeeRoleEntity::getRoleId)
+                .eq(RoleEntity::getBuiltin, true)
+                .eq(RoleEntity::getEnabled, true)
+                .eq(RoleEntity::getCode, ADMIN_CODE)
+                .eq(EmployeeRoleEntity::getScopeType, ScopeType.COMPANY)
+                .isNull(EmployeeRoleEntity::getDepartmentId);
+    }
+
+    private MPJLambdaWrapper<EmployeeRoleEntity> activeAdministrators() {
+        return administratorGrants()
                 .innerJoin(EmployeeEntity.class, EmployeeEntity::getId, EmployeeRoleEntity::getEmployeeId)
                 .innerJoin(AccountEntity.class, AccountEntity::getId, EmployeeEntity::getAccountId)
-                .innerJoin(RoleEntity.class, RoleEntity::getId, EmployeeRoleEntity::getRoleId)
-                .eq(EmployeeRoleEntity::getEmployeeId, employeeId)
-                .eq(EmployeeRoleEntity::getScopeType, ScopeType.COMPANY)
                 .eq(EmployeeEntity::getEmploymentStatus, EmploymentStatus.ACTIVE)
                 .eq(AccountEntity::getStatus, AccountStatus.ACTIVE)
                 .isNotNull(AccountEntity::getPasswordHash)
-                .eq(RoleEntity::getBuiltin, true)
-                .eq(RoleEntity::getEnabled, true)
-                .eq(RoleEntity::getCode, roleCode);
-        return grants.selectJoinCount(query) > 0;
+                .ne(AccountEntity::getPasswordHash, "");
     }
 
     public List<GrantScope> findEffectiveScopes(long employeeId, String permissionCode) {

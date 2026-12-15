@@ -62,10 +62,11 @@ public class DepartmentService {
     // 校验部门管理权限和上级部门后，创建并返回部门。
     public Department create(String login, DepartmentInput input) {
         return writes.run(() -> {
-            access.requireCompany(access.employeeId(login), DEPARTMENT_MANAGE);
+            long actor = access.employeeId(login);
+            access.requireCompany(actor, DEPARTMENT_MANAGE);
             boolean enabled = input.enabled() == null || input.enabled();
             validateParent(input.parentId(), enabled);
-            long id = departments.insert(toDepartment(0, input, enabled, 0));
+            long id = departments.insert(toDepartment(0, input, enabled, 0), actor);
             return requireDepartment(id);
         });
     }
@@ -73,13 +74,14 @@ public class DepartmentService {
     // 校验上级关系、循环引用和停用条件后更新部门。
     public Department update(String login, long id, DepartmentInput input) {
         return writes.run(() -> {
-            access.requireCompany(access.employeeId(login), DEPARTMENT_MANAGE);
+            long actor = access.employeeId(login);
+            access.requireCompany(actor, DEPARTMENT_MANAGE);
             Department current = requireDepartment(id);
             boolean enabled = input.enabled() == null ? current.enabled() : input.enabled();
             validateParent(input.parentId(), enabled);
             HierarchyChecks.checkHierarchy(id, input.parentId(), parent -> requireDepartment(parent).parentId());
             validateDisable(id, current.enabled(), enabled);
-            departments.update(toDepartment(id, input, enabled, current.sortOrder()));
+            departments.update(toDepartment(id, input, enabled, current.sortOrder()), actor);
             return requireDepartment(id);
         });
     }
@@ -91,7 +93,7 @@ public class DepartmentService {
                 throw ApiErrors.conflict("该部门存在子部门，无法删除");
             }
             if (departments.hasAssignments(id)) {
-                throw ApiErrors.conflict("请先处理该部门的员工任职和角色授权");
+                throw ApiErrors.conflict("请先处理该部门的员工任职、所属角色和角色授权");
             }
             if (!departments.delete(id)) {
                 throw ApiErrors.notFound("部门不存在");

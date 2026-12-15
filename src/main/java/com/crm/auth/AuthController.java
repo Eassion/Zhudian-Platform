@@ -43,7 +43,7 @@ class AuthController {
                                  @CookieValue(name = REFRESH_COOKIE, required = false) String refresh,
                                  HttpServletRequest request) {
         return sessionResponse(sessions.login(input.username().strip(), "EMAIL".equals(input.loginType()),
-                input.password(), refresh), request, false);
+                input.password(), input.clientId(), refresh), request, false);
     }
 
     @PostMapping("/refresh")
@@ -81,6 +81,7 @@ class AuthController {
 
     record Login(@Pattern(regexp = "ACCOUNT|EMAIL") String loginType,
                  @NotBlank @Size(max = 254) String username,
-                 @NotBlank @Size(max = 72) String password) {}
+                 @NotBlank @Size(max = 72) String password,
+                 @Size(max = 255) String clientId) {}
     record Access(String sessionId, String username, String accessToken) {}
 }

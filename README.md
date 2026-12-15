@@ -25,7 +25,7 @@ src/main/
 
 ## 启动
 
-运行 `./mvnw spring-boot:run` 启动 HTTP 服务。首次调用需要访问数据库的接口时，后端按 `spring.datasource` 连接 MySQL。组织架构表结构见 `organization-schema.sql`。
+先在空的 MySQL 数据库执行 [organization-schema.sql](organization-schema.sql)，再配置连接并启动后端。脚本创建表、视图、触发器、7 个权限点和内置角色 `ORG_ADMIN`。开发库使用完整初始化脚本，无需执行历史 `migrations/`。另见[数据库表设计](docs/database-design.md)。
 
 ```sh
 export CRM_DB_URL='jdbc:mysql://127.0.0.1:3306/crm?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true'
@@ -34,9 +34,23 @@ export CRM_DB_PASSWORD='<数据库密码>'
 ./mvnw spring-boot:run
 ```
 
-服务默认监听 `127.0.0.1:8080`，可由 `CRM_SERVER_ADDRESS` 和 `CRM_SERVER_PORT` 配置。登录身份、账号状态和角色权限均取自 MySQL。组织架构写锁的范围是单个后端实例。
+服务默认监听 `127.0.0.1:8080`，可由 `CRM_SERVER_ADDRESS` 和 `CRM_SERVER_PORT` 配置。登录身份、账号状态和角色权限均取自 MySQL。组织架构写入使用进程内锁，账号、任职与授权变更还在事务中锁定超管角色，以串行检查最后一名有效超管。
 
-已有 CRM 数据库按顺序执行 [migrations](migrations/) 中尚未应用的 SQL。双 Token 登录需要 `002-token-sessions.sql`。邮箱登录需先运行 `003-employee-email-login.sql` 中的重复邮箱查询，处理冲突后再执行更新和建索引语句。员工邮箱去除首尾空格并转小写，允许多人留空。新库直接使用 `organization-schema.sql` 初始化。
+## 首次登录
+
+首次启动时，若账号表和员工表均为空，服务会在同一事务中创建登录名 `admin`、员工 `EMP00001`（系统管理员）及全公司范围的超管授权。主部门和兼职部门均为空。再次启动不会重置密码、补发授权或将同名账号提升为超管。
+
+- 可在首次启动前通过环境变量 `CRM_INITIAL_ADMIN_PASSWORD` 提供初始密码，至少 12 个字符，UTF-8 编码最多 72 字节。初始化成功后可移除该变量。
+- 未设置时，服务生成随机密码，保存到运行用户的 `~/.crm/initial-admin-*.txt`，文件权限为 `0600`。启动日志仅提示文件路径。在不支持 POSIX 权限或用户目录不可写的环境中，请使用环境变量。
+- 选择账号登录。首次登录后通过 `PUT /api/org/employees/{id}/account` 设置新密码，保留 `loginName` 和 `ACTIVE` 状态。改密会撤销原会话，确认新密码可用后删除初始密码文件。
+
+### 超管规则
+
+超级管理员身份要求在职员工、有密码的启用账号，以及启用的内置 `ORG_ADMIN` 角色和 `COMPANY` 授权。登录名不参与角色判定。超管拥有所有业务权限及全部数据范围，角色详情动态返回全部已登记权限点，无需逐条绑定。身份验证、输入校验和数据完整性约束仍然生效。
+
+只有超管能授予或撤销内置角色、维护超管的员工资料和任职、绑定其飞书账号。给在职员工授予超管后，可用 `{"primaryDepartmentId":null,"additionalDepartmentIds":[]}` 清空任职。撤销在职超管前须先安排有效主部门。冻结、停用、离职或撤权若会导致没有可登录的超管，接口返回 409。
+
+运行 `./mvnw verify` 后可用 `python3 tests/super_admin.py` 联调。测试在本机 MySQL 3306 创建并清理独立临时库，使用 `CRM_DB_USER` 和 `CRM_DB_PASSWORD`，需要建库权限。
 
 ## 登录与续期
 
@@ -46,6 +60,8 @@ export CRM_DB_PASSWORD='<数据库密码>'
 | `POST /api/auth/login` | 接收登录方式、账号或邮箱及密码，返回 `accessToken`、`username` 和 `sessionId`，并设置刷新 Cookie |
 | `POST /api/auth/refresh` | 使用刷新 Cookie 续期，返回新的 Access Token，并轮换 Refresh Token |
 | `POST /api/auth/logout` | 撤销当前会话并清除刷新 Cookie，返回 204 |
+
+登录请求可选传 `clientId`（最多 255 个字符）。账号表记录最近成功登录的方式和本次终端 ID，未传终端 ID 则记为空。失败和刷新不会覆盖这两个值。
 
 登录页按所选 Tab 提交 `loginType`，两个 Tab 共用 `username` 字段和同一账号密码。省略 `loginType` 时按 `ACCOUNT` 登录。两种方式各自独立匹配，返回的 `username` 始终是账号登录名。
 
@@ -67,11 +83,11 @@ export CRM_DB_PASSWORD='<数据库密码>'
 | `GET /departments/tree` | 部门树，`includeDisabled=true` 可包含已停用部门 |
 | `GET /departments/{id}` | 部门详情 |
 | `POST /departments`、`PUT /departments/{id}` | 新建部门，修改上级、名称、排序及启用状态 |
-| `DELETE /departments/{id}` | 删除部门，成功返回 204。存在子部门（含停用）、员工任职或角色授权时返回 409，部门不存在时返回 404 |
+| `DELETE /departments/{id}` | 删除部门，成功返回 204。存在子部门（含停用）、员工任职、归属该部门的角色或部门范围授权时返回 409，部门不存在时返回 404 |
 | `GET /employees`、`GET /employees/{id}` | 员工分页查询和详情，列表支持 `keyword`、`departmentId`、`status`、`page`、`size` |
 | `POST /employees`、`PUT /employees/{id}` | 建档和编辑资料、直属上级与在职状态。新建时可同时设置任职 |
 | `PUT /employees/{id}/departments` | 设置主部门和兼职部门 |
-| `GET /employees/{id}/account`、`PUT /employees/{id}/account` | 组织管理员查看、开通和维护账号 |
+| `GET /employees/{id}/account`、`PUT /employees/{id}/account` | 超级管理员查看、开通和维护账号 |
 | `GET /employees/{id}/feishu-account` | 按员工可见范围查看飞书账号绑定，未绑定返回 404 |
 | `PUT /employees/{id}/feishu-account`、`DELETE /employees/{id}/feishu-account` | 使用全公司员工维护权限绑定、换绑或解绑飞书账号 |
 | `GET /roles`、`GET /roles/{id}` | 角色列表和角色权限详情 |
@@ -120,4 +136,4 @@ export CRM_DB_PASSWORD='<数据库密码>'
 
 接口保存绑定关系，由调用方提供已确认的飞书标识。查询返回 `employeeId`、`tenantKey`、`userId` 和 `boundAt`（UTC）。解绑成功返回 204。
 
-列表的 `page` 从 0 开始，`size` 上限为 100。更新部门和员工资料时，提交完整的资料字段。可空字段传 `null` 表示清除，状态省略时保留原值。在职员工必须有一个主部门。部门树、汇报链、权限分配和管理员有效性检查均由服务端执行。
+列表的 `page` 从 0 开始，`size` 上限为 100。更新部门和员工资料时，提交完整的资料字段。可空字段传 `null` 表示清除，状态省略时保留原值。已设为隐藏的手机号查询时返回 `null`，回传空值保留原号码。普通在职员工必须有一个主部门。部门树、汇报链、权限分配和管理员有效性检查均由服务端执行。

@@ -1,0 +1,167 @@
+"""Run after ./mvnw verify. Uses an isolated temporary schema on local MySQL."""
+import json
+import os
+import re
+import secrets
+import subprocess
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.cookiejar import CookieJar
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
+
+ROOT = Path(__file__).resolve().parents[1]
+USER = os.getenv('CRM_DB_USER', 'root')
+MYSQL = ['mysql', '-h', '127.0.0.1', '-P', '3306', '-u', USER, '-BN']
+DB = 'crm_admin_test_' + secrets.token_hex(8)
+ENV = dict(os.environ, MYSQL_PWD=os.getenv('CRM_DB_PASSWORD', ''))
+
+
+def sql(statement):
+    return subprocess.check_output(MYSQL + [DB, '-e', statement], env=ENV, text=True).strip()
+
+
+def request(url, method='GET', body=None, headers=None, client=None, expected=200):
+    client = client or build_opener(ProxyHandler({}))
+    data = json.dumps(body).encode() if body is not None else None
+    req = Request(url, method=method, data=data, headers={'Content-Type': 'application/json', **(headers or {})})
+    try:
+        response = client.open(req, timeout=10)
+    except HTTPError as ex:
+        response = ex
+    with response:
+        assert response.code == expected, (method, url, response.code, expected)
+        raw = response.read()
+        return json.loads(raw) if raw else None
+
+
+def login(url, username, password, expected=200):
+    client = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+    csrf = request(url + '/auth/csrf', client=client)
+    result = request(url + '/auth/login', 'POST', dict(username=username, password=password),
+                     {csrf['headerName']: csrf['token']}, client, expected)
+    if result:
+        return lambda path, method='GET', body=None, expected=200: request(
+            url + '/org/' + path, method, body, {'Authorization': 'Bearer ' + result['accessToken']},
+            expected=expected)
+
+
+@contextmanager
+def server(home, password=None):
+    env = dict(ENV, CRM_DB_USER=USER, CRM_SERVER_ADDRESS='127.0.0.1', CRM_SERVER_PORT='0',
+               CRM_DB_URL=f'jdbc:mysql://127.0.0.1:3306/{DB}?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true')
+    env.pop('CRM_INITIAL_ADMIN_PASSWORD', None)
+    if password is not None:
+        env['CRM_INITIAL_ADMIN_PASSWORD'] = password
+    jar, = (ROOT / 'target').glob('crm-backend-*.jar')
+    with tempfile.TemporaryFile(mode='w+') as log:
+        process = subprocess.Popen(['java', f'-Duser.home={home}', '-jar', str(jar)], env=env,
+                                   cwd=home, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(300):
+                log.seek(0)
+                output = log.read()
+                port = re.search(r'Tomcat started on port (\d+)', output)
+                if process.poll() is not None:
+                    raise AssertionError(output[-2500:])
+                if port and sql('SELECT COUNT(*) FROM iam_employee_role') != '0':
+                    yield f'http://127.0.0.1:{port[1]}/api'
+                    return
+                time.sleep(.1)
+            raise AssertionError('Startup timeout')
+        finally:
+            process.terminate()
+            process.wait(timeout=15)
+
+
+def verify(url, password):
+    admin = login(url, 'admin', password)
+    assert admin('departments/tree') == []
+    assert admin('employees/1')['departments'] == []
+    assert admin('employees/1/roles')[0]['scopeType'] == 'COMPANY'
+    assert sql('SELECT COUNT(*) FROM iam_role_permission') == '0'
+    sql("INSERT INTO iam_permission(code,name) VALUES('test.new','new')")
+    assert 'test.new' in admin('roles/1')['permissionCodes']
+    admin('roles/1', 'PUT', dict(code='ORG_ADMIN', name='changed', permissionCodes=[]), 409)
+    profile = dict(employeeNo='EMP00001', name='Admin')
+    admin('employees/1', 'PUT', profile)
+    admin('employees/1/departments', 'PUT', {})
+    for state in ['FROZEN', 'DISABLED', 'PENDING']:
+        admin('employees/1/account', 'PUT', dict(loginName='admin', status=state), 409)
+    for state in ['LEFT', 'PENDING']:
+        admin('employees/1', 'PUT', dict(profile, employmentStatus=state), 409)
+    admin('employees/1/roles/1', 'DELETE', expected=409)
+    print('PASS: bootstrap, dynamic permissions, protected role and last administrator')
+
+    dept = admin('departments', 'POST', dict(code='HQ', name='HQ'), 201)['id']
+    person = dict(employeeNo='E2', name='Staff', employmentStatus='ACTIVE')
+    admin('employees', 'POST', person, 409)
+    emp = admin('employees', 'POST', dict(person, primaryDepartmentId=dept), 201)['employee']['id']
+    path = f'employees/{emp}'
+    admin(path + '/departments', 'PUT', {}, 409)
+    account = dict(loginName='staff', status='ACTIVE')
+    staff_password = secrets.token_urlsafe(20)
+    admin(path + '/account', 'PUT', dict(account, password=staff_password))
+    staff = login(url, 'staff', staff_password)
+    staff('employees', expected=403)
+    scoped = admin('roles', 'POST', dict(code='STAFF', name='Staff', permissionCodes=['org.employee.read']), 201)
+    admin(path + '/roles', 'POST', dict(roleId=scoped['role']['id'], scopeType='DEPARTMENT', departmentId=dept), 201)
+    assert staff('employees')['total'] == 1
+    staff('employees/1', expected=404)
+    grant = dict(roleId=1, scopeType='COMPANY')
+    staff(path + '/roles', 'POST', grant, 403)
+    admin(path + '/roles', 'POST', dict(grant, scopeType='DEPARTMENT', departmentId=dept), 400)
+    gid = admin(path + '/roles', 'POST', grant, 201)['id']
+    assert staff('employees')['total'] == 2
+    admin(path + '/departments', 'PUT', {})
+    admin(path + f'/roles/{gid}', 'DELETE', expected=409)
+    admin(path + '/departments', 'PUT', dict(primaryDepartmentId=dept))
+    admin(path + f'/roles/{gid}', 'DELETE', expected=204)
+    staff('employees/1', expected=404)
+    admin(path + '/roles', 'POST', grant, 201)
+    admin(path + '/account', 'PUT', dict(account, status='FROZEN'))
+    staff('employees', expected=401)
+    admin('employees/1/account', 'PUT', dict(loginName='admin', status='DISABLED'), 409)
+    admin(path + '/account', 'PUT', account)
+    print('PASS: ordinary employee scope, promotion, demotion and frozen administrator')
+    return path, staff_password
+
+
+def run(home):
+    with server(home) as url:
+        file, = (home / '.crm').glob('initial-admin-*.txt')
+        assert file.stat().st_mode & 0o777 == 0o600
+        password = file.read_text().strip()
+        assert sql("SELECT COUNT(*) FROM iam_account WHERE password_hash LIKE '{bcrypt}%'") == '1'
+        path, staff_password = verify(url, password)
+    other_password = secrets.token_urlsafe(20)
+    with server(home, other_password) as first, server(home, other_password) as second:
+        login(first, 'admin', other_password, 401)
+        admin, staff = login(first, 'admin', password), login(second, 'staff', staff_password)
+        assert sql('SELECT COUNT(*) FROM iam_account') == '2'
+        def freeze(api, target, name):
+            try:
+                api(target + '/account', 'PUT', dict(loginName=name, status='FROZEN'))
+                return 200
+            except AssertionError as error:
+                return error.args[0][2]
+        with ThreadPoolExecutor(2) as pool:
+            attempts = [pool.submit(freeze, admin, 'employees/1', 'admin'),
+                        pool.submit(freeze, staff, path, 'staff')]
+            assert sorted(attempt.result() for attempt in attempts) == [200, 409]
+        assert sql("SELECT COUNT(*) FROM iam_account WHERE active") == '1'
+        print('PASS: restart preserves password and two instances cannot disable both administrators')
+
+
+if __name__ == '__main__':
+    subprocess.run(MYSQL + ['-e', 'CREATE DATABASE ' + DB], env=ENV, check=True)
+    try:
+        with (ROOT / 'organization-schema.sql').open() as schema:
+            subprocess.run(MYSQL + [DB], env=ENV, stdin=schema, check=True)
+        with tempfile.TemporaryDirectory() as directory:
+            run(Path(directory))
+    finally:
+        subprocess.run(MYSQL + ['-e', 'DROP DATABASE ' + DB], env=ENV, check=True)

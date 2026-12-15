@@ -2,6 +2,8 @@
 
 单企业 CRM 的组织架构模块使用 Java 21、Spring Boot 4.0.7、MyBatis-Plus 3.5.18.1、Maven 和 MySQL 8.4。
 
+通过[接口设计索引](docs/api-design.md)可按请求路径查阅登录、员工、账号与飞书、角色授权和部门管理的设计说明、请求示例与验收场景。
+
 ## 目录结构
 
 ```text

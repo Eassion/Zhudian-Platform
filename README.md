@@ -13,7 +13,7 @@ src/main/
 │   └── organization/
 │       ├── controller/        部门、员工、角色 HTTP 接口和参数校验
 │       ├── service/           组织业务规则、权限校验、写入事务和进程内锁
-│       ├── repository/        MyBatis-Plus 条件查询、分页和写入
+│       ├── repository/        MyBatis-Plus 条件查询、分页和写入，JdbcClient 批量处理部门关联
 │       ├── mapper/            BaseMapper 及连表查询支持
 │       ├── entity/            MyBatis-Plus 实体与 MySQL 表映射
 │       ├── dto/               接口请求模型
@@ -50,7 +50,7 @@ export CRM_DB_PASSWORD='<数据库密码>'
 
 只有超管能授予或撤销内置角色、维护超管的员工资料和任职、绑定其飞书账号。给在职员工授予超管后，可用 `{"primaryDepartmentId":null,"additionalDepartmentIds":[]}` 清空任职。撤销在职超管前须先安排有效主部门。冻结、停用、离职或撤权若会导致没有可登录的超管，接口返回 409。
 
-运行 `./mvnw verify` 后可用 `python3 tests/super_admin.py` 联调。测试在本机 MySQL 3306 创建并清理独立临时库，使用 `CRM_DB_USER` 和 `CRM_DB_PASSWORD`，需要建库权限。
+运行 `./mvnw verify` 后可用 `python3 -B tests/super_admin.py` 验证超管权限，用 `python3 -B tests/departments.py` 验证部门管理、事务回滚和跨实例确认。测试在本机 MySQL 3306 创建并清理独立临时库，使用 `CRM_DB_USER` 和 `CRM_DB_PASSWORD`，需要建库权限。
 
 ## 登录与续期
 
@@ -78,12 +78,19 @@ export CRM_DB_PASSWORD='<数据库密码>'
 
 以下接口前缀为 `/api/org`。读写均发送 `Authorization: Bearer <accessToken>`。收到 401 时先尝试刷新，再使用新的 Access Token 重试。403 表示当前账号缺少操作权限。
 
+部门管理详见[需求文档](docs/department-management.md)和[接口与调用示例](docs/department-api.md)。停用和删除都需预览确认。多实例部署时各实例设置相同的 `CRM_DEPARTMENT_CONFIRMATION_KEY`（至少 32 字节的随机密钥），以便跨实例验证确认凭据。
+
 | 接口 | 用途 |
 | --- | --- |
 | `GET /departments/tree` | 部门树，`includeDisabled=true` 可包含已停用部门 |
-| `GET /departments/{id}` | 部门详情 |
-| `POST /departments`、`PUT /departments/{id}` | 新建部门，修改上级、名称、排序及启用状态 |
-| `DELETE /departments/{id}` | 删除部门，成功返回 204。存在子部门（含停用）、员工任职、归属该部门的角色或部门范围授权时返回 409，部门不存在时返回 404 |
+| `GET /departments`、`GET /departments/{id}` | 按名称或编号、状态、部门及下级筛选，查看详情、主管及审计信息 |
+| `POST /departments`、`PUT /departments/{id}` | 新建时自动编号，编辑资料、调整上级或重新启用 |
+| `PUT /departments/order` | 按上级分组，一次保存多组同级顺序 |
+| `GET /departments/{id}/manager-candidates` | 按姓名或工号查询可选主管 |
+| `GET /departments/{id}/managers`、`PUT /departments/{id}/managers` | 查询、更换或清空部门主管 |
+| `POST /departments/{id}/preview` | 预览合并、停用、复制或删除的影响，返回冲突与确认凭据 |
+| `POST /departments/{id}/merge`、`/disable`、`/copy` | 提交目标和确认凭据后合并、级联停用或复制 |
+| `DELETE /departments/{id}` | 用 `X-Department-Confirmation` 请求头确认删除，成功返回 204。存在子部门（含停用）、员工任职、所属角色或部门授权时返回 409 |
 | `GET /employees`、`GET /employees/{id}` | 员工分页查询和详情，列表支持 `keyword`、`departmentId`、`status`、`page`、`size` |
 | `POST /employees`、`PUT /employees/{id}` | 建档和编辑资料、直属上级与在职状态。新建时可同时设置任职 |
 | `PUT /employees/{id}/departments` | 设置主部门和兼职部门 |

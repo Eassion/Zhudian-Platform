@@ -76,9 +76,14 @@ public class RoleRepository {
     }
 
     public Set<String> findRolePermissions(long roleId) {
+        return findRolePermissions(Set.of(roleId));
+    }
+
+    public Set<String> findRolePermissions(Set<Long> roleIds) {
+        if (roleIds.isEmpty()) return Set.of();
         var query = Wrappers.lambdaQuery(RolePermissionEntity.class)
                 .select(RolePermissionEntity::getPermissionCode)
-                .eq(RolePermissionEntity::getRoleId, roleId)
+                .in(RolePermissionEntity::getRoleId, roleIds)
                 .orderByAsc(RolePermissionEntity::getPermissionCode);
         var codes = new LinkedHashSet<String>();
         rolePermissions.selectList(query).forEach(row -> codes.add(row.getPermissionCode()));
@@ -140,6 +145,11 @@ public class RoleRepository {
     public boolean hasAdministratorGrant(long employeeId) {
         return grants.selectJoinCount(administratorGrants()
                 .eq(EmployeeRoleEntity::getEmployeeId, employeeId)) > 0;
+    }
+
+    public boolean hasAnyAdministratorGrant(Set<Long> employeeIds) {
+        return !employeeIds.isEmpty() && grants.selectJoinCount(administratorGrants()
+                .in(EmployeeRoleEntity::getEmployeeId, employeeIds)) > 0;
     }
 
     public boolean isActiveAdministrator(long employeeId) {

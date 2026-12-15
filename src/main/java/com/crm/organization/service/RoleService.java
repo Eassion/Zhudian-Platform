@@ -75,7 +75,8 @@ public class RoleService {
 
     // 校验角色是否允许编辑及权限是否可分配，再更新角色和权限关系。
     public RoleDetail update(String login, long id, RoleInput input) {
-        return writes.run(() -> {
+        // 与部门迁移串行，避免校验可分配权限后角色内容发生变化。
+        return writes.runIdentityChange(() -> {
             long actor = access.employeeId(login);
             access.requireCompany(actor, ROLE_MANAGE);
             Role role = requireRole(id);

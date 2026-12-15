@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.crm.organization.model.Department;
 
+import java.time.LocalDateTime;
+
 @TableName("org_department")
 public class DepartmentEntity {
     @TableId(type = IdType.AUTO)
@@ -16,6 +18,9 @@ public class DepartmentEntity {
     private boolean enabled;
     private int sortOrder;
 
+    private String deptType;
+    private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
     private Long createdBy;
     private Long updatedBy;
 
@@ -24,12 +29,17 @@ public class DepartmentEntity {
     public DepartmentEntity(Department input, long actor) {
         createdBy = actor;
         updatedBy = actor;
+        deptType = input.deptType();
         parentId = input.parentId();
         code = input.code();
         name = input.name();
         description = input.description();
         enabled = input.enabled();
         sortOrder = input.sortOrder();
+    }
+
+    public String getDeptType() {
+        return deptType;
     }
 
     public Long getUpdatedBy() {
@@ -65,6 +75,7 @@ public class DepartmentEntity {
     }
 
     public Department toModel() {
-        return new Department(id, parentId, code, name, description, enabled, sortOrder);
+        return new Department(id, parentId, code, name, description, enabled, sortOrder,
+                deptType == null ? "DEPARTMENT" : deptType, createdBy, updatedBy, createdAt, updatedAt);
     }
 }

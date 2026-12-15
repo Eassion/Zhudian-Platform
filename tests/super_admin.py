@@ -44,8 +44,8 @@ def login(url, username, password, expected=200):
     result = request(url + '/auth/login', 'POST', dict(username=username, password=password),
                      {csrf['headerName']: csrf['token']}, client, expected)
     if result:
-        return lambda path, method='GET', body=None, expected=200: request(
-            url + '/org/' + path, method, body, {'Authorization': 'Bearer ' + result['accessToken']},
+        return lambda path, method='GET', body=None, expected=200, headers=None: request(
+            url + '/org/' + path, method, body, {'Authorization': 'Bearer ' + result['accessToken'], **(headers or {})},
             expected=expected)
 
 
@@ -156,12 +156,17 @@ def run(home):
         print('PASS: restart preserves password and two instances cannot disable both administrators')
 
 
-if __name__ == '__main__':
+@contextmanager
+def test_database():
     subprocess.run(MYSQL + ['-e', 'CREATE DATABASE ' + DB], env=ENV, check=True)
     try:
         with (ROOT / 'organization-schema.sql').open() as schema:
             subprocess.run(MYSQL + [DB], env=ENV, stdin=schema, check=True)
-        with tempfile.TemporaryDirectory() as directory:
-            run(Path(directory))
+        yield
     finally:
         subprocess.run(MYSQL + ['-e', 'DROP DATABASE ' + DB], env=ENV, check=True)
+
+
+if __name__ == '__main__':
+    with test_database(), tempfile.TemporaryDirectory() as directory:
+        run(Path(directory))

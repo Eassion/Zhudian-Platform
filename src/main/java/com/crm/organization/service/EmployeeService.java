@@ -6,6 +6,7 @@ import com.crm.common.security.PasswordPolicy;
 import com.crm.common.web.Page;
 import com.crm.organization.model.DepartmentScope;
 import com.crm.organization.repository.AccountRepository;
+import com.crm.organization.repository.DepartmentPeople;
 import com.crm.organization.repository.EmployeeRepository;
 import com.crm.organization.repository.RoleRepository;
 import com.crm.organization.vo.EmployeeDetail;
@@ -35,10 +36,11 @@ public class EmployeeService {
     private final DepartmentService departments;
     private final PasswordEncoder encoder;
     private final AuthSessions sessions;
+    private final DepartmentPeople people;
 
     EmployeeService(EmployeeRepository employees, AccountRepository accounts, RoleRepository roles,
                     OrganizationAccess access, OrganizationWrites writes, DepartmentService departments,
-                    PasswordEncoder encoder, AuthSessions sessions) {
+                    PasswordEncoder encoder, AuthSessions sessions, DepartmentPeople people) {
         this.employees = employees;
         this.accounts = accounts;
         this.roles = roles;
@@ -47,6 +49,7 @@ public class EmployeeService {
         this.departments = departments;
         this.encoder = encoder;
         this.sessions = sessions;
+        this.people = people;
     }
 
     // 在登录人的员工可见范围内应用筛选条件并分页查询。
@@ -71,7 +74,7 @@ public class EmployeeService {
 
     // 校验直属上级和任职要求，将员工档案与部门关系写入同一个事务。
     public EmployeeDetail create(String login, EmployeeCreate input) {
-        return writes.run(() -> {
+        return writes.runIdentityChange(() -> {
             long actor = access.employeeId(login);
             access.requireCompany(actor, EMPLOYEE_MANAGE);
             EmployeeInput profile = input.profile();
@@ -104,6 +107,7 @@ public class EmployeeService {
             }
             employees.update(toEmployee(id, input, status), actor);
             if (employee.employmentStatus() == EmploymentStatus.ACTIVE && status != EmploymentStatus.ACTIVE) {
+                people.clearInvalidManagers(id, actor);
                 sessions.revokeEmployee(id);
             }
             return detail(id);
@@ -117,6 +121,7 @@ public class EmployeeService {
             access.requireCompany(actor, EMPLOYEE_MANAGE);
             boolean administrator = checkAdministratorEdit(actor, id);
             replaceDepartments(id, requireEmployee(id).employmentStatus(), input, administrator);
+            people.clearInvalidManagers(id, actor);
             return detail(id);
         });
     }

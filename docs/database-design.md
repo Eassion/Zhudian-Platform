@@ -1,6 +1,6 @@
 # CRM 数据库表设计
 
-依据 [MySQL 8.4 建表脚本](../organization-schema.sql) 和本地开发库整理，涵盖 16 张表的 118 个字段，以及 1 个视图的 3 个输出字段。
+依据 [MySQL 8.4 建表脚本](../organization-schema.sql) 整理，涵盖 18 张表的 141 个字段，以及 1 个视图的 3 个输出字段。
 
 [账号与登录](#账号与登录) · [部门与任职](#部门与任职) · [员工与关联资料](#员工与关联资料) · [角色与权限](#角色与权限) · [部门层级视图](#部门层级视图)
 
@@ -20,10 +20,36 @@
 | `status` | `VARCHAR(16)` | 否 | `'PENDING'` | 账号状态，`PENDING` 待激活、`ACTIVE` 已启用、`FROZEN` 已冻结、`DISABLED` 已停用 |
 | `is_freeze` | `BOOLEAN` | 是 | 虚拟生成列 | 是否冻结，当 `status = 'FROZEN'` 时为真 |
 | `active` | `BOOLEAN` | 是 | 虚拟生成列 | 是否启用，当 `status = 'ACTIVE'` 时为真。登录还要求关联员工在职 |
-| `login_type` | `VARCHAR(16)` | 是 | `NULL` | 最近一次成功登录的方式，`ACCOUNT` 为账号登录，`EMAIL` 为邮箱登录 |
+| `login_type` | `VARCHAR(16)` | 是 | `NULL` | 最近一次成功登录的方式，`ACCOUNT` 为账号登录，`EMAIL` 为邮箱登录，`PHONE` 为手机号登录 |
+| `login_method` | `VARCHAR(16)` | 否 | `ACCOUNT` | 开户配置，独立于最近成功登录方式 |
+| `login_phone` | `VARCHAR(16)` | 是 | `NULL` | 规范化登录号码，全局唯一，普通联系电话不占用 |
+| `activated_at` | `DATETIME(6)` | 是 | `NULL` | 首次设置密码的时间 |
+| `activated` | `BOOLEAN` | 是 | 虚拟生成列 | 当 `activated_at IS NOT NULL` 时为真 |
+| `last_login_at` | `DATETIME(6)` | 是 | `NULL` | 最近成功登录时间 |
+| `frozen_at` | `DATETIME(6)` | 是 | `NULL` | 当前冻结开始时间 |
+| `frozen_reason` | `VARCHAR(500)` | 是 | `NULL` | 本次冻结原因 |
 | `client_id` | `VARCHAR(255)` | 是 | `NULL` | 最近一次成功登录时客户端提供的终端 ID，未传入时为空 |
 | `created_at` | `DATETIME(6)` | 否 | `CURRENT_TIMESTAMP(6)` | 账号创建时间 |
 | `updated_at` | `DATETIME(6)` | 否 | `CURRENT_TIMESTAMP(6)` | 账号记录最后更新时间。数据有变化时自动更新 |
+
+### `iam_activation_invitation` 激活邀请
+
+保存账号的一次性邀请和投递任务，凭证与收件地址仅存摘要。
+
+| 字段 | 类型 | 可空 | 默认值或生成方式 | 字段说明 |
+| --- | --- | :---: | --- | --- |
+| `id` | `BIGINT` | 否 | 自增 | 邀请主键 |
+| `account_id` | `BIGINT` | 否 | — | 关联登录账号 |
+| `channel` | `VARCHAR(8)` | 否 | — | EMAIL 或 SMS |
+| `destination_hash` | `BINARY(32)` | 否 | — | 接收地址摘要 |
+| `token_hash` | `BINARY(32)` | 是 | `NULL` | 一次性凭证摘要，唯一 |
+| `created_at` | `DATETIME(6)` | 否 | `CURRENT_TIMESTAMP(6)` | 邀请创建时间，用于限频 |
+| `expires_at` | `DATETIME(6)` | 是 | `NULL` | 本次签发的有效期截止时间 |
+| `used_at` | `DATETIME(6)` | 是 | `NULL` | 完成激活时间 |
+| `revoked_at` | `DATETIME(6)` | 是 | `NULL` | 作废时间 |
+| `sent_at` | `DATETIME(6)` | 是 | `NULL` | 网关确认接收时间 |
+| `attempts` | `INT` | 否 | `0` | 已尝试投递次数 |
+| `next_attempt_at` | `DATETIME(6)` | 是 | `NULL` | 下次可领取时间，空表示停止调度 |
 
 ### `iam_session` 登录会话
 
@@ -105,6 +131,15 @@
 
 ## 员工与关联资料
 
+### `org_employee_sequence` 工号计数
+
+按前缀保存自动工号的取号进度，建档事务加锁后推进。
+
+| 字段 | 类型 | 可空 | 默认值或生成方式 | 字段说明 |
+| --- | --- | :---: | --- | --- |
+| `prefix` | `VARCHAR(16)` | 否 | — | 工号前缀主键，初始化为 ZD |
+| `next_value` | `BIGINT` | 否 | — | 下次尝试使用的序号 |
+
 ### `org_employee` 员工档案
 
 保存员工的基本资料、直属上级、在职状态、联系方式及关联登录账号。
@@ -125,6 +160,8 @@
 | `job_title` | `VARCHAR(128)` | 是 | `NULL` | 职位名称 |
 | `level_code` | `VARCHAR(64)` | 是 | `NULL` | 员工的组织层级选项编码，部门树深度另见 `org_department_hierarchy.org_level` |
 | `employment_status` | `VARCHAR(16)` | 否 | `'PENDING'` | 在职状态，`PENDING` 待入职、`ACTIVE` 在职、`LEFT` 已离职 |
+| `resignation_date` | `DATETIME(6)` | 是 | `NULL` | 实际办理离职的时间 |
+| `resignation_reason` | `VARCHAR(500)` | 是 | `NULL` | 本次离职原因 |
 | `entry_date` | `DATE` | 是 | `NULL` | 入职日期 |
 | `phone` | `VARCHAR(32)` | 是 | `NULL` | 联系电话 |
 | `phone_status` | `BOOLEAN` | 否 | `FALSE` | 是否隐藏手机号。启用后员工查询返回空值，数据库保留原号码 |

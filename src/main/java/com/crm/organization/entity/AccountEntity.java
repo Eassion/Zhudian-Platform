@@ -1,10 +1,15 @@
 package com.crm.organization.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.crm.organization.model.EmployeeModels.Account;
 import com.crm.organization.model.EmployeeModels.AccountStatus;
+
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 
 @TableName("iam_account")
 public class AccountEntity {
@@ -13,12 +18,19 @@ public class AccountEntity {
     private String loginName;
     private String passwordHash;
     private AccountStatus status;
+    private LocalDateTime activatedAt;
+    @TableField(insertStrategy = FieldStrategy.NEVER,
+            updateStrategy = FieldStrategy.NEVER)
+    private Boolean activated;
+
+    public Boolean getActivated() { return activated; }
 
     protected AccountEntity() {}
 
     public AccountEntity(String loginName, String passwordHash, AccountStatus status) {
         this.loginName = loginName;
         this.passwordHash = passwordHash;
+        if (passwordHash != null) activatedAt = LocalDateTime.now(ZoneOffset.UTC);
         this.status = status;
     }
 

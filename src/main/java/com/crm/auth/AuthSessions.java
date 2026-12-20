@@ -26,7 +26,7 @@ public class AuthSessions {
     private static final String ACTIVE_ACCOUNT = """
             FROM iam_account a JOIN org_employee e ON e.account_id = a.id
             WHERE a.status = 'ACTIVE' AND e.employment_status = 'ACTIVE'
-              AND a.password_hash IS NOT NULL
+              AND a.password_hash IS NOT NULL AND a.activated
             """;
 
     private final JdbcClient jdbc;
@@ -40,9 +40,14 @@ public class AuthSessions {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Optional<Tokens> login(String identifier, boolean byEmail, String password,
+    public Optional<Tokens> login(String identifier, String loginType, String password,
                                   String clientId, String previousRefresh) {
-        String lookup = byEmail ? " AND e.email = ?" : " AND a.login_name = ?";
+        String lookup = switch (loginType) {
+            case "EMAIL" -> " AND e.email = ?";
+            case "PHONE" -> " AND a.login_phone = ?";
+            default -> " AND a.login_name = ?";
+        };
+        if ("PHONE".equals(loginType)) identifier = LoginPhone.normalize(identifier);
         var account = jdbc.sql("SELECT a.id, a.login_name, a.password_hash " + ACTIVE_ACCOUNT
                         + lookup + " FOR UPDATE")
                 .param(identifier).query((row, index) -> new Credentials(row.getLong("id"),
@@ -60,8 +65,8 @@ public class AuthSessions {
 
         var keys = new GeneratedKeyHolder();
         var actor = account.get();
-        jdbc.sql("UPDATE iam_account SET login_type = ?, client_id = ? WHERE id = ?")
-                .params(byEmail ? "EMAIL" : "ACCOUNT", clientId, actor.id()).update();
+        jdbc.sql("UPDATE iam_account SET login_type = ?, client_id = ?, last_login_at = UTC_TIMESTAMP(6) WHERE id = ?")
+                .params(loginType, clientId, actor.id()).update();
         jdbc.sql("INSERT INTO iam_session (account_id, expires_at) VALUES (?, ?)")
                 .params(actor.id(), expires).update(keys, "id");
         return Optional.of(issue(keys.getKey().longValue(), actor.username(), now, expires));
@@ -109,7 +114,7 @@ public class AuthSessions {
                 WHERE t.access_hash = ? AND t.access_expires_at > UTC_TIMESTAMP(6)
                   AND s.expires_at > UTC_TIMESTAMP(6)
                   AND a.status = 'ACTIVE' AND e.employment_status = 'ACTIVE'
-                  AND a.password_hash IS NOT NULL
+                  AND a.password_hash IS NOT NULL AND a.activated
                 """).param(digest(accessToken)).query(String.class).optional();
     }
 

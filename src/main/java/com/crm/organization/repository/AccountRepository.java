@@ -29,6 +29,7 @@ public class AccountRepository {
                 .innerJoin(AccountEntity.class, AccountEntity::getId, EmployeeEntity::getAccountId)
                 .eq(AccountEntity::getLoginName, loginName)
                 .eq(AccountEntity::getStatus, AccountStatus.ACTIVE)
+                .eq(AccountEntity::getActivated, true)
                 .eq(EmployeeEntity::getEmploymentStatus, EmploymentStatus.ACTIVE);
         return Optional.ofNullable(employees.selectJoinOne(EmployeeEntity.class, query)).map(EmployeeEntity::getId);
     }

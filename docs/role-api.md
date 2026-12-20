@@ -40,7 +40,7 @@
 [{"code":"org.employee.read","name":"查看员工","supportsDepartmentScope":true}]
 ```
 
-初始化脚本中只有 `org.department.read`、`org.employee.read` 支持部门范围。部门维护、员工维护及三项角色权限均要求全公司授权。
+初始化脚本中只有 `org.department.read`、`org.employee.read` 支持部门范围。部门维护、员工维护、三项角色权限及账号和财务读写权限均要求全公司授权。
 
 ### 查询角色列表
 

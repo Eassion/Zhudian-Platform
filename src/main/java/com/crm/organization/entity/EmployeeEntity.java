@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import com.crm.organization.model.EmployeeModels.Employee;
 import com.crm.organization.model.EmployeeModels.EmploymentStatus;
 import java.time.LocalDate;
+import com.crm.organization.model.EmployeeModels.EmployeeType;
 
 @TableName("org_employee")
 public class EmployeeEntity {
@@ -20,6 +21,7 @@ public class EmployeeEntity {
     private LocalDate entryDate;
     private String phone;
     private boolean phoneStatus;
+    private boolean isOuter;
     private String email;
 
     private Long createdBy;
@@ -37,6 +39,8 @@ public class EmployeeEntity {
         employmentStatus = input.employmentStatus();
         entryDate = input.entryDate();
         phone = input.phone();
+        phoneStatus = input.phoneHidden();
+        isOuter = input.employeeType() == EmployeeType.EXTERNAL;
         email = input.email();
     }
 
@@ -80,12 +84,15 @@ public class EmployeeEntity {
         return phone;
     }
 
+    public boolean getPhoneStatus() { return phoneStatus; }
+    public boolean getIsOuter() { return isOuter; }
+
     public String getEmail() {
         return email;
     }
 
     public Employee toModel() {
         return new Employee(id, employeeNo, name, managerId, jobTitle, employmentStatus, entryDate,
-                phoneStatus ? null : phone, email);
+                phoneStatus ? null : phone, email, phoneStatus, isOuter ? EmployeeType.EXTERNAL : EmployeeType.INTERNAL);
     }
 }

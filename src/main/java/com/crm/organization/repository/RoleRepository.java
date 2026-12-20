@@ -178,6 +178,7 @@ public class RoleRepository {
                 .innerJoin(AccountEntity.class, AccountEntity::getId, EmployeeEntity::getAccountId)
                 .eq(EmployeeEntity::getEmploymentStatus, EmploymentStatus.ACTIVE)
                 .eq(AccountEntity::getStatus, AccountStatus.ACTIVE)
+                .eq(AccountEntity::getActivated, true)
                 .isNotNull(AccountEntity::getPasswordHash)
                 .ne(AccountEntity::getPasswordHash, "");
     }

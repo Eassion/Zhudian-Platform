@@ -10,6 +10,9 @@ import com.crm.organization.vo.RoleDetail;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.crm.organization.dto.EmployeeRequests.RoleMode;
+
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -108,17 +111,9 @@ public class RoleService {
         return writes.runIdentityChange(() -> {
             long actor = access.employeeId(login);
             access.requireCompany(actor, ROLE_ASSIGN);
-            Employee employee = employees.requireEmployee(employeeId);
-            Role role = requireRole(input.roleId());
-            if (employee.employmentStatus() != EmploymentStatus.ACTIVE || !role.enabled()) {
-                throw ApiErrors.conflict("只可为在职员工分配已启用的角色");
-            }
-            validateGrant(input, role);
-            access.requireDelegable(actor, roles.findRolePermissions(role.id()));
-            if (role.builtin()) {
-                access.requireAdministrator(actor);
-            }
-            long id = roles.insertGrant(employeeId, role.id(), input.scopeType(), input.departmentId(), actor);
+            employees.checkAdministratorEdit(actor, employeeId);
+            validateAddition(actor, employeeId, input);
+            long id = roles.insertGrant(employeeId, input.roleId(), input.scopeType(), input.departmentId(), actor);
             return requireGrant(employeeId, id);
         });
     }
@@ -128,19 +123,64 @@ public class RoleService {
         writes.runIdentityChange(() -> {
             long actor = access.employeeId(login);
             access.requireCompany(actor, ROLE_ASSIGN);
+            employees.checkAdministratorEdit(actor, employeeId);
             Grant grant = requireGrant(employeeId, grantId);
-            Role role = requireRole(grant.roleId());
-            access.requireDelegable(actor, roles.findRolePermissions(role.id()));
-            if (role.builtin()) {
-                access.requireAdministrator(actor);
-            }
-            if (role.administrator()) {
-                access.protectLastAdministrator(employeeId);
-                employees.requireOrdinaryMembership(employeeId);
-            }
+            validateRemoval(actor, employeeId, grant);
             roles.removeGrant(grantId);
             return null;
         });
+    }
+
+    private void validateAddition(long actor, long employeeId, GrantInput input) {
+        Employee employee = employees.requireEmployee(employeeId);
+        Role role = requireRole(input.roleId());
+        if (employee.employmentStatus() != EmploymentStatus.ACTIVE || !role.enabled()) {
+            throw ApiErrors.conflict("只可为在职员工分配已启用的角色");
+        }
+        validateGrant(input, role);
+        access.requireDelegable(actor, roles.findRolePermissions(role.id()));
+        if (role.builtin()) {
+            access.requireAdministrator(actor);
+        }
+    }
+
+    private void validateRemoval(long actor, long employeeId, Grant grant) {
+        Role role = requireRole(grant.roleId());
+        access.requireDelegable(actor, roles.findRolePermissions(role.id()));
+        if (role.builtin()) {
+            access.requireAdministrator(actor);
+        }
+        if (role.administrator()) {
+            access.protectLastAdministrator(employeeId);
+            employees.requireOrdinaryMembership(employeeId);
+        }
+    }
+
+    // 在组织写锁内预检完整差异，批量时所有人校验结束后再执行。
+    Runnable planGrants(long actor, long id, RoleMode mode, Set<GrantInput> desired) {
+        var additions = new LinkedHashSet<>(desired);
+        var removals = new LinkedHashSet<Grant>();
+        if (mode == RoleMode.REMOVE) additions.clear();
+        for (var grant : roles.findGrants(id)) {
+            var key = new GrantInput(grant.roleId(), grant.scopeType(), grant.departmentId());
+            additions.remove(key);
+            if ((mode == RoleMode.REPLACE && !desired.contains(key))
+                    || (mode == RoleMode.REMOVE && desired.contains(key))) {
+                validateRemoval(actor, id, grant);
+                removals.add(grant);
+            }
+        }
+        for (var key : additions) validateAddition(actor, id, key);
+        if (additions.isEmpty() && removals.isEmpty()) return null;
+        return () -> {
+            for (var grant : removals) {
+                if (requireRole(grant.roleId()).administrator()) access.protectLastAdministrator(id);
+                roles.removeGrant(grant.id());
+            }
+            for (var key : additions) {
+                roles.insertGrant(id, key.roleId(), key.scopeType(), key.departmentId(), actor);
+            }
+        };
     }
 
     private void validateGrant(GrantInput input, Role role) {

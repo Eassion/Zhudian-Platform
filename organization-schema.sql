@@ -16,14 +16,50 @@ CREATE TABLE iam_account (
     is_freeze   BOOLEAN GENERATED ALWAYS AS (status = 'FROZEN') VIRTUAL,
     active      BOOLEAN GENERATED ALWAYS AS (status = 'ACTIVE') VIRTUAL,
     login_type  VARCHAR(16)  COMMENT '最近一次成功登录方式',
+    login_method VARCHAR(16) NOT NULL DEFAULT 'ACCOUNT',
+    login_phone VARCHAR(16),
+    activated_at DATETIME(6),
+    activated BOOLEAN GENERATED ALWAYS AS (activated_at IS NOT NULL) VIRTUAL,
+    last_login_at DATETIME(6),
+    frozen_at DATETIME(6),
+    frozen_reason VARCHAR(500),
     client_id   VARCHAR(255) COMMENT '最近一次成功登录的终端 ID',
     created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (id),
     UNIQUE KEY uq_iam_account_login_name (login_name),
     CHECK (TRIM(login_name) <> ''),
-    CHECK (login_type IN ('ACCOUNT', 'EMAIL')),
+    UNIQUE KEY uq_login_phone (login_phone),
+    CHECK (login_method IN ('ACCOUNT', 'EMAIL', 'PHONE')),
+    CHECK (login_type IN ('ACCOUNT', 'EMAIL', 'PHONE')),
     CHECK (status IN ('PENDING', 'ACTIVE', 'FROZEN', 'DISABLED'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE org_employee_sequence (
+    prefix VARCHAR(16) PRIMARY KEY,
+    next_value BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+INSERT INTO org_employee_sequence VALUES ('ZD', 1);
+
+-- 同一记录同时作为投递任务。仅在投递时生成随机凭证，库中只保存摘要。
+CREATE TABLE iam_activation_invitation (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    account_id BIGINT NOT NULL,
+    channel VARCHAR(8) NOT NULL,
+    destination_hash BINARY(32) NOT NULL,
+    token_hash BINARY(32) UNIQUE,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    expires_at DATETIME(6),
+    used_at DATETIME(6),
+    revoked_at DATETIME(6),
+    sent_at DATETIME(6),
+    attempts INT NOT NULL DEFAULT 0,
+    next_attempt_at DATETIME(6),
+    KEY idx_invitation_account (account_id, channel, created_at),
+    KEY idx_invitation_delivery (next_attempt_at),
+    FOREIGN KEY (account_id) REFERENCES iam_account (id),
+    CHECK (channel IN ('EMAIL', 'SMS'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE iam_session (
@@ -62,6 +98,8 @@ CREATE TABLE org_employee (
     job_title         VARCHAR(128),
     level_code        VARCHAR(64)  COMMENT '组织层级选项编码',
     employment_status VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
+    resignation_date DATETIME(6),
+    resignation_reason VARCHAR(500),
     entry_date        DATE,
     phone             VARCHAR(32),
     phone_status      BOOLEAN      NOT NULL DEFAULT FALSE COMMENT '是否隐藏手机号',
@@ -334,6 +372,10 @@ INSERT INTO iam_permission (code, name, supports_department_scope) VALUES
     ('org.employee.manage', '维护员工和任职关系', FALSE),
     ('org.role.read', '查看角色', FALSE),
     ('org.role.manage', '维护角色和角色权限', FALSE),
+    ('org.account.read', '查看员工账号', FALSE),
+    ('org.account.manage', '维护员工账号', FALSE),
+    ('org.employee.finance.read', '查看员工财务资料', FALSE),
+    ('org.employee.finance.manage', '维护员工银行资料', FALSE),
     ('org.role.assign', '为员工分配或撤销角色', FALSE);
 
 -- 首次启动时由后端为全新库创建首个超管，密码不写入脚本。

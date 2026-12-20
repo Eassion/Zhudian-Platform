@@ -34,6 +34,8 @@ sequenceDiagram
 
 ## 接口明细
 
+[当前身份与权限](employee-management-design.md#05-当前登录用户及有效权限)使用 Bearer 令牌。[手机号登录](employee-management-design.md#11-手机号加密码登录)按规范化号码匹配 `iam_account.login_phone`。[账号激活](employee-management-design.md#13-完成员工账号激活)成功返回 204，随后正常登录。
+
 ### 获取防伪令牌
 
 `GET /api/auth/csrf` · 公开访问 · 200
@@ -44,7 +46,7 @@ sequenceDiagram
 {"headerName":"X-XSRF-TOKEN","token":"<本次响应中的令牌>"}
 ```
 
-登录、刷新、退出三个 POST 均执行 CSRF 校验，缺失或校验失败通常返回 403，控制器不会处理请求。`/api/org/**` 使用 Bearer 认证，免于这项 CSRF 校验。
+登录、激活、刷新、退出四个 POST 均执行 CSRF 校验，缺失或校验失败通常返回 403，控制器不会处理请求。`/api/org/**` 使用 Bearer 认证，免于这项 CSRF 校验。
 
 ### 账号或邮箱登录
 
@@ -52,7 +54,7 @@ sequenceDiagram
 
 | JSON 字段 | 类型 | 约束和处理 |
 | --- | --- | --- |
-| `loginType` | string | 可选，`ACCOUNT` 或 `EMAIL`，省略时按账号查询 |
+| `loginType` | string | 可选，`ACCOUNT`、`EMAIL` 或 `PHONE`，省略时按账号查询 |
 | `username` | string | 必填，非空白，最多 254 个字符，查询前去掉首尾空白 |
 | `password` | string | 必填，非空白，最多 72 个字符，认证时另查 UTF-8 字节长度 |
 | `clientId` | string | 可选，最多 255 个字符，仅记录本次登录终端 |
@@ -63,10 +65,10 @@ sequenceDiagram
 
 账号模式将 `loginType` 改为 `ACCOUNT`，`username` 传登录名。服务端只按所选方式匹配。登录名使用 `iam_account.login_name` 的区分大小写比较，邮箱使用 `org_employee.email` 的不区分大小写比较。账号中即使含有 `@` 也遵循所选方式。
 
-1. 在 `READ_COMMITTED` 事务中，通过员工的 `account_id` 关联账号，对匹配记录执行 `FOR UPDATE`。员工、账号必须均为 `ACTIVE`，且账号有密码哈希。
+1. 在 `READ_COMMITTED` 事务中，通过员工的 `account_id` 关联账号，对匹配记录执行 `FOR UPDATE`。员工、账号必须均为 `ACTIVE`，且账号已激活并有密码哈希。
 2. 校验密码。没有匹配账号时使用预先生成的占位哈希参与校验。请求字段校验不通过返回 400。密码不匹配、密码 UTF-8 超过 72 字节或身份不可用返回 401，响应无令牌，保留原刷新 Cookie。
 3. 成功后清理过期会话，撤销本次请求携带的旧刷新 Cookie 对应的会话。其他终端的独立会话仍然保留。
-4. 更新账号的 `login_type` 和 `client_id`，未传终端时写入空值。插入 `iam_session` 和首条 `iam_session_token`。以上写入失败时一起回滚。
+4. 更新账号的 `login_type`、`last_login_at` 和 `client_id`，未传终端时写入空值。插入 `iam_session` 和首条 `iam_session_token`。以上写入失败时一起回滚。
 
 登录和刷新返回同一结构。`sessionId` 是字符串，`username` 始终为登录名。下面的令牌仅为占位符。
 

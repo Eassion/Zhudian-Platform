@@ -1,0 +1,171 @@
+package com.crm.organization.service;
+
+import com.crm.auth.AuthSessions;
+import com.crm.auth.LoginPhone;
+import com.crm.common.exception.ApiErrors;
+import com.crm.common.security.PasswordPolicy;
+import com.crm.organization.repository.AccountRepository;
+import com.crm.organization.repository.RoleRepository;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Objects;
+
+import static com.crm.organization.dto.EmployeeRequests.*;
+import static com.crm.organization.model.EmployeeModels.*;
+import static com.crm.organization.service.OrganizationAccess.*;
+
+@Service
+public class EmployeeAccounts {
+    private final JdbcClient jdbc;
+    private final OrganizationAccess access;
+    private final OrganizationWrites writes;
+    private final AccountRepository accounts;
+    private final RoleRepository roles;
+    private final EmployeeService employees;
+    private final PasswordEncoder passwords;
+    private final AuthSessions sessions;
+
+    EmployeeAccounts(JdbcClient jdbc, OrganizationAccess access, OrganizationWrites writes, AccountRepository accounts,
+                     RoleRepository roles, EmployeeService employees, PasswordEncoder passwords, AuthSessions sessions) {
+        this.jdbc = jdbc;
+        this.access = access;
+        this.writes = writes;
+        this.accounts = accounts;
+        this.roles = roles;
+        this.employees = employees;
+        this.passwords = passwords;
+        this.sessions = sessions;
+    }
+
+    @Transactional(readOnly = true)
+    public Account getAccount(String login, long id) {
+        access.requireCompany(access.employeeId(login), ACCOUNT_READ);
+        return accounts.findForEmployee(id).orElseThrow(() -> ApiErrors.notFound("员工尚未开通账号"));
+    }
+
+    public Account configureAccount(String login, long id, AccountInput input) {
+        return writes.runIdentityChange(() -> {
+            long actor = access.employeeId(login);
+            access.requireCompany(actor, ACCOUNT_MANAGE);
+            employees.checkAdministratorEdit(actor, id);
+            employees.requireEmployee(id);
+            save(actor, id, new Provision(input.loginName(), input.password(), input.status(),
+                    input.loginMethod(), false, null));
+            return accounts.findForEmployee(id).orElseThrow();
+        });
+    }
+
+    record Contact(String employeeNo, String phone, String email) {}
+    record State(long id, String loginName, LoginMethod loginMethod, AccountStatus status, boolean activated) {}
+
+    Contact contact(long id) {
+        return jdbc.sql("SELECT employee_no,phone,email FROM org_employee WHERE id=?")
+                .param(id).query(Contact.class).single();
+    }
+
+    private State state(long id) {
+        return jdbc.sql("""
+                SELECT a.id,a.login_name,a.login_method,a.status,a.activated FROM iam_account a
+                JOIN org_employee e ON a.id=e.account_id WHERE e.id=? FOR UPDATE
+                """).param(id).query(State.class).optional().orElse(null);
+    }
+
+    private String loginPhone(Contact contact, LoginMethod method) {
+        if (method == LoginMethod.EMAIL && contact.email == null) throw ApiErrors.badRequest("邮箱登录需要提供邮箱");
+        if (method != LoginMethod.PHONE) return null;
+        String normalized = LoginPhone.normalize(contact.phone);
+        if (normalized == null) throw ApiErrors.badRequest("请提供有效的登录手机号");
+        return normalized;
+    }
+
+    void contactsChanged(long actor, long id, Contact previous, boolean configuring) {
+        Contact current = contact(id);
+        boolean phone = !Objects.equals(current.phone, previous.phone);
+        boolean email = !Objects.equals(current.email, previous.email);
+        if (!phone && !email) return;
+        State account = state(id);
+        if (account == null) return;
+        if (email || account.loginMethod == LoginMethod.PHONE || !account.activated) {
+            access.requireCompany(actor, ACCOUNT_MANAGE);
+            access.requireDelegable(actor, roles.findAssignedPermissions(id));
+            sessions.revokeAccount(account.id);
+        }
+        invalidate(account.id);
+        if (!configuring) {
+            jdbc.sql("UPDATE iam_account SET login_phone=? WHERE id=?")
+                    .params(loginPhone(current, account.loginMethod), account.id).update();
+        }
+    }
+
+    LoginMethod save(long actor, long id, Provision input) {
+        access.requireDelegable(actor, roles.findAssignedPermissions(id));
+        State old = state(id);
+        Contact contact = contact(id);
+        LoginMethod method = input.loginMethod() != null ? input.loginMethod()
+                : old == null ? LoginMethod.ACCOUNT : old.loginMethod;
+        String phone = loginPhone(contact, method);
+        String name = input.loginName() != null ? input.loginName().strip()
+                : old == null ? contact.employeeNo : old.loginName;
+        if (name.isBlank()) throw ApiErrors.badRequest("登录名不能为空");
+        String password = input.password();
+        boolean invite = Boolean.TRUE.equals(input.sendInvitation());
+        if (password != null && !PasswordPolicy.isValid(password)) throw ApiErrors.badRequest("密码需至少 12 个字符，最多 72 字节");
+        if (invite && password != null) throw ApiErrors.badRequest("邀请激活不能同时指定密码");
+        if (old != null && !old.activated && password != null) throw ApiErrors.conflict("待激活账号须由本人激活");
+        AccountStatus status = input.status() != null ? input.status()
+                : old != null ? old.status : invite ? AccountStatus.PENDING : AccountStatus.ACTIVE;
+        if (old == null && password == null && !invite) throw ApiErrors.badRequest("开通账号时需设置密码或发送邀请");
+        if (status == AccountStatus.ACTIVE && password == null && (old == null || !old.activated)) {
+            throw ApiErrors.conflict("尚未激活，不能直接启用");
+        }
+        String hash = password == null ? null : passwords.encode(password);
+        long accountId;
+        if (old == null) {
+            accountId = accounts.insert(name, hash, status);
+            accounts.linkToEmployee(accountId, id, actor);
+        } else {
+            accountId = old.id;
+            if (status != AccountStatus.ACTIVE) access.protectLastAdministrator(id);
+            accounts.update(accountId, name, hash, status);
+            if (hash != null || old.status != status || !old.loginName.equals(name) || method != old.loginMethod) {
+                sessions.revokeAccount(accountId);
+                invalidate(accountId);
+            }
+        }
+        jdbc.sql("UPDATE iam_account SET login_method=?,login_phone=? WHERE id=?")
+                .params(method.name(), phone, accountId).update();
+        if (old == null || status != old.status) recordFreeze(accountId, status, null);
+        return method;
+    }
+
+    Runnable planStatus(long actor, long id, AccountStatus requested, String reason) {
+        State old = state(id);
+        if (old == null) throw ApiErrors.conflict("该员工尚未开通登录账号");
+        AccountStatus target = requested == AccountStatus.ACTIVE && !old.activated ? AccountStatus.PENDING : requested;
+        if (old.status == target) return null;
+        if (requested == AccountStatus.ACTIVE) access.requireDelegable(actor, roles.findAssignedPermissions(id));
+        return () -> {
+            if (target == AccountStatus.FROZEN) access.protectLastAdministrator(id);
+            accounts.update(old.id, old.loginName, null, target);
+            recordFreeze(old.id, target, reason);
+            invalidate(old.id);
+            sessions.revokeAccount(old.id);
+        };
+    }
+
+    private void recordFreeze(long id, AccountStatus status, String reason) {
+        boolean frozen = status == AccountStatus.FROZEN;
+        jdbc.sql("UPDATE iam_account SET frozen_at=IF(?,UTC_TIMESTAMP(6),NULL),frozen_reason=? WHERE id=?")
+                .params(frozen, frozen ? reason : null, id).update();
+    }
+
+    void invalidate(long accountId) {
+        jdbc.sql("""
+                UPDATE iam_activation_invitation SET revoked_at=UTC_TIMESTAMP(6),next_attempt_at=NULL
+                WHERE account_id=? AND used_at IS NULL AND revoked_at IS NULL
+                """).param(accountId).update();
+    }
+}

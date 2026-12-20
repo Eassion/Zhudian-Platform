@@ -23,6 +23,10 @@ public class OrganizationAccess {
     static final String DEPARTMENT_MANAGE = "org.department.manage";
     static final String EMPLOYEE_READ = "org.employee.read";
     static final String EMPLOYEE_MANAGE = "org.employee.manage";
+    static final String ACCOUNT_READ = "org.account.read";
+    static final String ACCOUNT_MANAGE = "org.account.manage";
+    static final String FINANCE_READ = "org.employee.finance.read";
+    static final String FINANCE_MANAGE = "org.employee.finance.manage";
     static final String ROLE_READ = "org.role.read";
     static final String ROLE_MANAGE = "org.role.manage";
     static final String ROLE_ASSIGN = "org.role.assign";
@@ -42,8 +46,12 @@ public class OrganizationAccess {
                 .orElseThrow(() -> ApiErrors.forbidden("账号没有有效的员工身份"));
     }
 
+    boolean hasCompany(long employeeId, String permission) {
+        return roles.isActiveAdministrator(employeeId) || roles.findCompanyPermissions(employeeId).contains(permission);
+    }
+
     void requireCompany(long employeeId, String permission) {
-        if (!roles.isActiveAdministrator(employeeId) && !roles.findCompanyPermissions(employeeId).contains(permission)) {
+        if (!hasCompany(employeeId, permission)) {
             throw ApiErrors.forbidden("缺少全公司权限 " + permission);
         }
     }

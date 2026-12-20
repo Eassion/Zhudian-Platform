@@ -1,7 +1,6 @@
 package com.crm.organization.repository;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.crm.common.web.Page;
 import com.crm.organization.entity.DepartmentEntity;
 import com.crm.organization.entity.EmployeeDepartmentEntity;
 import com.crm.organization.entity.EmployeeEntity;
@@ -11,7 +10,7 @@ import com.crm.organization.mapper.EmployeeFeishuAccountMapper;
 import com.crm.organization.mapper.EmployeeMapper;
 import com.crm.organization.model.DepartmentScope;
 import com.crm.organization.model.EmployeeModels.Employee;
-import com.crm.organization.model.EmployeeModels.EmploymentStatus;
+import com.crm.organization.model.EmployeeModels.EmployeeType;
 import com.crm.organization.model.EmployeeModels.FeishuAccount;
 import com.crm.organization.model.EmployeeModels.Membership;
 import com.github.yulichang.wrapper.MPJLambdaWrapper;
@@ -31,27 +30,6 @@ public class EmployeeRepository {
         this.employees = employees;
         this.memberships = memberships;
         this.feishuAccounts = feishuAccounts;
-    }
-
-    public Page<Employee> search(String keyword, Long departmentId, EmploymentStatus status,
-                                 DepartmentScope scope, int page, int size) {
-        var query = visibleEmployees(scope);
-        if (departmentId != null) {
-            query.innerJoin(EmployeeDepartmentEntity.class, "requested",
-                            EmployeeDepartmentEntity::getEmployeeId, EmployeeEntity::getId)
-                    .eq("requested", EmployeeDepartmentEntity::getDepartmentId, departmentId);
-        }
-        if (keyword != null && !keyword.isBlank()) {
-            String pattern = keyword.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
-            query.and(match -> match.like(EmployeeEntity::getName, pattern).or()
-                    .like(EmployeeEntity::getEmployeeNo, pattern));
-        }
-        query.eq(status != null, EmployeeEntity::getEmploymentStatus, status).orderByAsc(EmployeeEntity::getId);
-        var result = employees.selectJoinPage(
-                new com.baomidou.mybatisplus.extension.plugins.pagination.Page<EmployeeEntity>((long) page + 1, size),
-                EmployeeEntity.class, query);
-        return new Page<>(result.getRecords().stream().map(EmployeeEntity::toModel).toList(),
-                result.getTotal(), page, size);
     }
 
     public Optional<Employee> findById(long id) {
@@ -109,6 +87,8 @@ public class EmployeeRepository {
                 // 隐藏号码的查询结果为 null，回传空值时保留原号码。
                 .set(employee.phone() != null && !employee.phone().isBlank(), EmployeeEntity::getPhone, employee.phone())
                 .setSql(employee.phone() == null || employee.phone().isBlank(), "phone = IF(phone_status, phone, NULL)")
+                .set(EmployeeEntity::getPhoneStatus, employee.phoneHidden())
+                .set(EmployeeEntity::getIsOuter, employee.employeeType() == EmployeeType.EXTERNAL)
                 .set(EmployeeEntity::getEmail, employee.email())
                 .eq(EmployeeEntity::getId, employee.id()));
     }

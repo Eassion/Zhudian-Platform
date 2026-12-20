@@ -42,7 +42,7 @@ class AuthController {
     ResponseEntity<Access> login(@Valid @RequestBody Login input,
                                  @CookieValue(name = REFRESH_COOKIE, required = false) String refresh,
                                  HttpServletRequest request) {
-        return sessionResponse(sessions.login(input.username().strip(), "EMAIL".equals(input.loginType()),
+        return sessionResponse(sessions.login(input.username().strip(), input.loginType() == null ? "ACCOUNT" : input.loginType(),
                 input.password(), input.clientId(), refresh), request, false);
     }
 
@@ -79,7 +79,7 @@ class AuthController {
                 .path("/api/auth").maxAge(lifetime).build().toString();
     }
 
-    record Login(@Pattern(regexp = "ACCOUNT|EMAIL") String loginType,
+    record Login(@Pattern(regexp = "ACCOUNT|EMAIL|PHONE") String loginType,
                  @NotBlank @Size(max = 254) String username,
                  @NotBlank @Size(max = 72) String password,
                  @Size(max = 255) String clientId) {}

@@ -2,17 +2,14 @@ package com.crm.organization.service;
 
 import com.crm.auth.AuthSessions;
 import com.crm.common.exception.ApiErrors;
-import com.crm.common.security.PasswordPolicy;
-import com.crm.common.web.Page;
 import com.crm.organization.model.DepartmentScope;
-import com.crm.organization.repository.AccountRepository;
 import com.crm.organization.repository.DepartmentPeople;
+import com.crm.organization.model.RoleModels.ScopeType;
 import com.crm.organization.repository.EmployeeRepository;
 import com.crm.organization.repository.RoleRepository;
-import com.crm.organization.vo.EmployeeDetail;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashSet;
@@ -29,143 +26,25 @@ import static com.crm.organization.service.OrganizationAccess.EMPLOYEE_READ;
 @Service
 public class EmployeeService {
     private final EmployeeRepository employees;
-    private final AccountRepository accounts;
     private final RoleRepository roles;
     private final OrganizationAccess access;
     private final OrganizationWrites writes;
     private final DepartmentService departments;
-    private final PasswordEncoder encoder;
+    private final JdbcClient jdbc;
     private final AuthSessions sessions;
     private final DepartmentPeople people;
 
-    EmployeeService(EmployeeRepository employees, AccountRepository accounts, RoleRepository roles,
+    EmployeeService(EmployeeRepository employees, RoleRepository roles,
                     OrganizationAccess access, OrganizationWrites writes, DepartmentService departments,
-                    PasswordEncoder encoder, AuthSessions sessions, DepartmentPeople people) {
+                    JdbcClient jdbc, AuthSessions sessions, DepartmentPeople people) {
         this.employees = employees;
-        this.accounts = accounts;
         this.roles = roles;
         this.access = access;
         this.writes = writes;
         this.departments = departments;
-        this.encoder = encoder;
+        this.jdbc = jdbc;
         this.sessions = sessions;
         this.people = people;
-    }
-
-    // 在登录人的员工可见范围内应用筛选条件并分页查询。
-    @Transactional(readOnly = true)
-    public Page<Employee> search(String login, String keyword, Long departmentId, EmploymentStatus status,
-                                 int page, int size) {
-        var scope = access.scope(access.employeeId(login), EMPLOYEE_READ);
-        return employees.search(keyword, departmentId, status, scope, page, size);
-    }
-
-    // 查询可见的员工详情，并按权限过滤返回的任职部门。
-    @Transactional(readOnly = true)
-    public EmployeeDetail get(String login, long id) {
-        var scope = access.scope(access.employeeId(login), EMPLOYEE_READ);
-        Employee employee = requireVisibleEmployee(id, scope);
-        List<Membership> memberships = employees.findMemberships(id);
-        if (!scope.company()) {
-            memberships = memberships.stream().filter(item -> scope.includes(item.departmentId())).toList();
-        }
-        return new EmployeeDetail(employee, memberships);
-    }
-
-    // 校验直属上级和任职要求，将员工档案与部门关系写入同一个事务。
-    public EmployeeDetail create(String login, EmployeeCreate input) {
-        return writes.runIdentityChange(() -> {
-            long actor = access.employeeId(login);
-            access.requireCompany(actor, EMPLOYEE_MANAGE);
-            EmployeeInput profile = input.profile();
-            EmploymentStatus status = defaultStatus(profile, EmploymentStatus.PENDING);
-            if (profile.managerId() != null) {
-                requireEmployee(profile.managerId());
-            }
-            long id = employees.insert(toEmployee(0, profile, status), actor);
-            replaceDepartments(id, status, input.departments(), false);
-            return detail(id);
-        });
-    }
-
-    // 校验汇报链和在职要求后更新员工档案。
-    public EmployeeDetail update(String login, long id, EmployeeInput input) {
-        return writes.runIdentityChange(() -> {
-            long actor = access.employeeId(login);
-            access.requireCompany(actor, EMPLOYEE_MANAGE);
-            Employee employee = requireEmployee(id);
-            boolean administrator = checkAdministratorEdit(actor, id);
-            EmploymentStatus status = defaultStatus(input, employee.employmentStatus());
-            HierarchyChecks.checkHierarchy(id, input.managerId(), manager -> requireEmployee(manager).managerId());
-            if (status == EmploymentStatus.ACTIVE) {
-                validateActiveMembership(employees.findMemberships(id), administrator);
-                if (employee.employmentStatus() != EmploymentStatus.ACTIVE) {
-                    access.requireDelegable(actor, roles.findAssignedPermissions(id));
-                }
-            } else if (administrator) {
-                access.protectLastAdministrator(id);
-            }
-            employees.update(toEmployee(id, input, status), actor);
-            if (employee.employmentStatus() == EmploymentStatus.ACTIVE && status != EmploymentStatus.ACTIVE) {
-                people.clearInvalidManagers(id, actor);
-                sessions.revokeEmployee(id);
-            }
-            return detail(id);
-        });
-    }
-
-    // 在事务内调整员工的主部门和兼职部门，并校验在职员工的主部门要求。
-    public EmployeeDetail replaceDepartments(String login, long id, EmployeeDepartments input) {
-        return writes.runIdentityChange(() -> {
-            long actor = access.employeeId(login);
-            access.requireCompany(actor, EMPLOYEE_MANAGE);
-            boolean administrator = checkAdministratorEdit(actor, id);
-            replaceDepartments(id, requireEmployee(id).employmentStatus(), input, administrator);
-            people.clearInvalidManagers(id, actor);
-            return detail(id);
-        });
-    }
-
-    // 校验组织管理员身份后读取员工账号信息。
-    @Transactional(readOnly = true)
-    public Account getAccount(String login, long id) {
-        access.requireAdministrator(access.employeeId(login));
-        requireEmployee(id);
-        return account(id);
-    }
-
-    // 校验账号管理权限，按需保存新密码的哈希并开通或更新员工账号。
-    public Account configureAccount(String login, long id, AccountInput input) {
-        if (input.password() != null && !PasswordPolicy.isValid(input.password())) {
-            throw ApiErrors.badRequest("密码至少需要 12 个字符，且 UTF-8 编码不能超过 72 字节");
-        }
-        String hash = input.password() == null ? null : encoder.encode(input.password());
-        return writes.runIdentityChange(() -> {
-            long actor = access.employeeId(login);
-            access.requireAdministrator(actor);
-            requireEmployee(id);
-            Account existing = accounts.findForEmployee(id).orElse(null);
-            String username = input.loginName().trim();
-            if (existing == null) {
-                if (hash == null) {
-                    throw ApiErrors.badRequest("开通账号时需要设置密码");
-                }
-                long accountId = accounts.insert(username, hash, input.status());
-                accounts.linkToEmployee(accountId, id, actor);
-            } else {
-                if (input.status() != AccountStatus.ACTIVE) {
-                    access.protectLastAdministrator(id);
-                }
-                accounts.update(existing.id(), username, hash, input.status());
-                if (input.status() == AccountStatus.ACTIVE && hash == null && !accounts.hasPassword(existing.id())) {
-                    throw ApiErrors.badRequest("激活账号前需要设置密码");
-                }
-                if (hash != null || existing.status() != input.status() || !existing.loginName().equals(username)) {
-                    sessions.revokeAccount(existing.id());
-                }
-            }
-            return account(id);
-        });
     }
 
     @Transactional(readOnly = true)
@@ -195,7 +74,7 @@ public class EmployeeService {
         });
     }
 
-    private boolean checkAdministratorEdit(long actor, long id) {
+    boolean checkAdministratorEdit(long actor, long id) {
         boolean administrator = roles.hasAdministratorGrant(id);
         if (administrator) {
             access.requireAdministrator(actor);
@@ -222,11 +101,7 @@ public class EmployeeService {
         return employees.findById(id).orElseThrow(() -> ApiErrors.notFound("员工不存在"));
     }
 
-    private EmployeeDetail detail(long id) {
-        return new EmployeeDetail(requireEmployee(id), employees.findMemberships(id));
-    }
-
-    private void replaceDepartments(long id, EmploymentStatus status, EmployeeDepartments input, boolean administrator) {
+    Runnable planDepartments(long actor, long id, EmploymentStatus status, EmployeeDepartments input, boolean administrator) {
         Long primary = input.primaryDepartmentId();
         var desired = new LinkedHashSet<Long>();
         if (input.additionalDepartmentIds() != null) {
@@ -248,22 +123,27 @@ public class EmployeeService {
                 departments.requireEnabled(departmentId);
             }
         }
-        for (Membership membership : current) {
-            long departmentId = membership.departmentId();
-            if (!desired.contains(departmentId)) {
-                employees.removeMembership(id, departmentId);
-            } else if (membership.primary() && !Objects.equals(primary, departmentId)) {
-                employees.setPrimary(id, departmentId, false);
+        Long oldPrimary = current.stream().filter(Membership::primary).map(Membership::departmentId).findFirst().orElse(null);
+        if (desired.equals(currentIds) && Objects.equals(oldPrimary, primary)) return null;
+        return () -> {
+            for (Membership membership : current) {
+                long departmentId = membership.departmentId();
+                if (!desired.contains(departmentId)) {
+                    employees.removeMembership(id, departmentId);
+                } else if (membership.primary() && !Objects.equals(primary, departmentId)) {
+                    employees.setPrimary(id, departmentId, false);
+                }
             }
-        }
-        for (long departmentId : desired) {
-            if (!currentIds.contains(departmentId)) {
-                employees.addMembership(id, departmentId, false);
+            for (long departmentId : desired) {
+                if (!currentIds.contains(departmentId)) {
+                    employees.addMembership(id, departmentId, false);
+                }
             }
-        }
-        if (primary != null) {
-            employees.setPrimary(id, primary, true);
-        }
+            if (primary != null) {
+                employees.setPrimary(id, primary, true);
+            }
+            people.clearInvalidManagers(id, actor);
+        };
     }
 
     void requireOrdinaryMembership(long id) {
@@ -284,16 +164,97 @@ public class EmployeeService {
         }
     }
 
-    private Account account(long id) {
-        return accounts.findForEmployee(id).orElseThrow(() -> ApiErrors.notFound("员工尚未开通账号"));
+    void validateManager(long id, Long managerId) {
+        if (managerId != null && requireEmployee(managerId).employmentStatus() != EmploymentStatus.ACTIVE) {
+            throw ApiErrors.conflict("直属上级必须在职");
+        }
+        HierarchyChecks.checkHierarchy(id, managerId, manager -> requireEmployee(manager).managerId());
     }
 
-    private EmploymentStatus defaultStatus(EmployeeInput input, EmploymentStatus defaultValue) {
-        return input.employmentStatus() == null ? defaultValue : input.employmentStatus();
+    void changeManager(long actor, long id, Long managerId) {
+        jdbc.sql("UPDATE org_employee SET manager_id=?,updated_by=? WHERE id=?").params(managerId, actor, id).update();
     }
 
-    private Employee toEmployee(long id, EmployeeInput input, EmploymentStatus status) {
-        return new Employee(id, input.employeeNo().trim(), input.name().trim(), input.managerId(), input.jobTitle(),
-                status, input.entryDate(), input.phone(), input.email());
+    void resign(long actor, long id, String reason) {
+        access.protectLastAdministrator(id);
+        jdbc.sql("""
+                UPDATE org_employee SET employment_status='LEFT',resignation_date=UTC_TIMESTAMP(6),
+                       resignation_reason=?,updated_by=? WHERE id=?
+                """).params(reason, actor, id).update();
+        deactivate(actor, id);
+    }
+
+    private void deactivate(long actor, long id) {
+        people.clearInvalidManagers(id, actor);
+        sessions.revokeEmployee(id);
+        jdbc.sql("""
+                UPDATE iam_activation_invitation SET revoked_at=UTC_TIMESTAMP(6), next_attempt_at=NULL
+                WHERE account_id=(SELECT account_id FROM org_employee WHERE id=?) AND revoked_at IS NULL AND used_at IS NULL
+                """).param(id).update();
+    }
+
+    private String nextNumber() {
+        long number = jdbc.sql("SELECT next_value FROM org_employee_sequence WHERE prefix='ZD' FOR UPDATE")
+                .query(Long.class).single();
+        for (int attempt = 0; attempt < 1000; attempt++) {
+            String candidate = "ZD" + String.format(java.util.Locale.ROOT, "%06d", number++);
+            if (!jdbc.sql("SELECT EXISTS(SELECT 1 FROM org_employee WHERE employee_no=?)")
+                    .param(candidate).query(Boolean.class).single()) {
+                jdbc.sql("UPDATE org_employee_sequence SET next_value=? WHERE prefix='ZD'").param(number).update();
+                return candidate;
+            }
+        }
+        throw ApiErrors.conflict("工号连续被占用，请调整工号计数");
+    }
+
+    long saveProfile(long actor, Long id, EmployeeInput input) {
+        Employee old = id == null ? null : requireEmployee(id);
+        boolean admin = id != null && checkAdministratorEdit(actor, id);
+        String number = input.employeeNo == null ? "" : input.employeeNo.strip();
+        if (number.isEmpty()) {
+            if (old != null) throw ApiErrors.badRequest("编辑时工号不能为空");
+            number = nextNumber();
+        }
+        if (old != null && input.hasPrimary() != (input.additionalDepartmentIds != null)) {
+            throw ApiErrors.badRequest("主部门及兼职部门须一起提交");
+        }
+        var status = input.employmentStatus != null ? input.employmentStatus
+                : old == null ? EmploymentStatus.PENDING : old.employmentStatus();
+        boolean hidden = input.phoneHidden != null ? input.phoneHidden : old != null && old.phoneHidden();
+        var type = input.employeeType != null ? input.employeeType : old == null ? EmployeeType.INTERNAL : old.employeeType();
+        String phone = input.phone == null || input.phone.isBlank() ? null : input.phone.strip();
+        if (phone != null && (phone.contains("*") || phone.contains("＊"))) throw ApiErrors.badRequest("不能保存掩码手机号");
+        validateManager(id == null ? 0 : id, input.managerId);
+        var profile = new Employee(id == null ? 0 : id, number, input.name.strip(), input.managerId, input.jobTitle,
+                status, input.entryDate, phone, input.email(), hidden, type);
+        if (old == null) {
+            id = employees.insert(profile, actor);
+        } else {
+            if (status != EmploymentStatus.ACTIVE && admin) access.protectLastAdministrator(id);
+            if (status == EmploymentStatus.ACTIVE && old.employmentStatus() != status) {
+                access.requireDelegable(actor, roles.findAssignedPermissions(id));
+                jdbc.sql("UPDATE org_employee SET resignation_date=NULL,resignation_reason=NULL WHERE id=?").param(id).update();
+            }
+            employees.update(profile, actor);
+        }
+        // 组合保存按最终授权验证主部门。后续授权校验失败会整体回滚。
+        boolean finalAdmin = admin;
+        if (input.roleGrants != null) {
+            finalAdmin = input.roleGrants.stream().anyMatch(g -> g.scopeType() == ScopeType.COMPANY
+                    && g.departmentId() == null && roles.findRole(g.roleId()).map(r -> r.administrator() && r.enabled()).orElse(false));
+            if (finalAdmin) access.requireAdministrator(actor);
+        }
+        if (old == null || input.hasPrimary()) {
+            var change = planDepartments(actor, id, status, input.departments(), finalAdmin);
+            if (change != null) change.run();
+        } else if (status == EmploymentStatus.ACTIVE) {
+            validateActiveMembership(employees.findMemberships(id), finalAdmin);
+        }
+        if (status == EmploymentStatus.LEFT && (old == null || old.employmentStatus() != status)) {
+            resign(actor, id, null);
+        } else if (old != null && old.employmentStatus() == EmploymentStatus.ACTIVE && status != EmploymentStatus.ACTIVE) {
+            deactivate(actor, id);
+        }
+        return id;
     }
 }

@@ -35,7 +35,8 @@ class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/activate", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout")
                         .permitAll()
-                        .anyRequest().authenticated())
+                        .requestMatchers(HttpMethod.POST, "/api/auth/first-login").hasAuthority("FIRST_LOGIN")
+                        .anyRequest().hasAuthority("EMPLOYEE"))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .requestCache(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
@@ -65,9 +66,10 @@ class SecurityConfig {
                 throws ServletException, IOException {
             String header = request.getHeader(HttpHeaders.AUTHORIZATION);
             if (header != null && header.regionMatches(true, 0, "Bearer ", 0, 7)) {
-                sessions.authenticate(header.substring(7)).ifPresent(username -> {
+                sessions.authenticate(header.substring(7)).ifPresent(actor -> {
                     var authentication = UsernamePasswordAuthenticationToken.authenticated(
-                            username, null, AuthorityUtils.createAuthorityList("EMPLOYEE"));
+                            actor.activationRequired() ? actor.id() : actor.loginName(), null,
+                            AuthorityUtils.createAuthorityList(actor.activationRequired() ? "FIRST_LOGIN" : "EMPLOYEE"));
                     SecurityContextHolder.getContext().setAuthentication(authentication);
                 });
             }

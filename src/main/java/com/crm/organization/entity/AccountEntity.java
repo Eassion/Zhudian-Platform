@@ -30,7 +30,8 @@ public class AccountEntity {
     public AccountEntity(String loginName, String passwordHash, AccountStatus status) {
         this.loginName = loginName;
         this.passwordHash = passwordHash;
-        if (passwordHash != null) activatedAt = LocalDateTime.now(ZoneOffset.UTC);
+        // 只有初始化系统管理员直接启用。员工初始密码需本人首次改密。
+        if (status == AccountStatus.ACTIVE && passwordHash != null) activatedAt = LocalDateTime.now(ZoneOffset.UTC);
         this.status = status;
     }
 

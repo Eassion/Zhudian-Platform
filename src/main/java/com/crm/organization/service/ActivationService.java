@@ -55,7 +55,7 @@ public class ActivationService {
 
     private static final String ELIGIBLE = """
             FROM iam_account a JOIN org_employee e ON e.account_id=a.id
-            WHERE a.status='PENDING' AND NOT a.activated AND e.employment_status='ACTIVE'
+            WHERE a.status='PENDING' AND NOT a.activated AND a.password_hash IS NULL AND e.employment_status='ACTIVE'
             """;
     private record Recipient(long account, String email, String phone) {
         String address(Channel channel) { return channel == Channel.EMAIL ? email : LoginPhone.normalize(phone); }
@@ -180,7 +180,7 @@ public class ActivationService {
                     """).param(invitation.id).update() != 1) throw invalid();
             if (jdbc.sql("""
                     UPDATE iam_account SET password_hash=?,activated_at=UTC_TIMESTAMP(6),status='ACTIVE'
-                    WHERE id=? AND status='PENDING' AND NOT activated
+                    WHERE id=? AND status='PENDING' AND NOT activated AND password_hash IS NULL
                     """).params(password, invitation.accountId).update() != 1) throw invalid();
             accounts.invalidate(invitation.accountId);
             return null;

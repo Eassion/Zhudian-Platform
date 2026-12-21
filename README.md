@@ -70,7 +70,7 @@ export CRM_DB_PASSWORD='<数据库密码>'
 | 接口 | 用途 |
 | --- | --- |
 | `GET /api/auth/csrf` | 返回 CSRF 请求头名称与值，并设置 CSRF Cookie |
-| `POST /api/auth/login` | 接收登录方式、账号、邮箱或手机号及密码，返回 `accessToken`、`username` 和 `sessionId`，并设置刷新 Cookie |
+| `POST /api/auth/login` | 接收登录方式、账号、邮箱或手机号及密码，返回 `accessToken`、`username`、`sessionId` 和 `activationRequired`，并设置刷新 Cookie |
 | `GET /api/auth/me` | 通过 Bearer 令牌查询本人身份、角色和有效权限范围 |
 | `POST /api/auth/activate` | 使用一次性邀请凭证及新密码激活，成功返回 204 |
 | `POST /api/auth/refresh` | 使用刷新 Cookie 续期，返回新的 Access Token，并轮换 Refresh Token |
@@ -78,7 +78,7 @@ export CRM_DB_PASSWORD='<数据库密码>'
 
 登录请求可选传 `clientId`（最多 255 个字符）。账号表记录最近成功登录的方式和本次终端 ID，未传终端 ID 则记为空。失败和刷新不会覆盖这两个值。
 
-登录页按所选 Tab 提交 `loginType`，三个 Tab 共用 `username` 字段和同一账号密码。省略 `loginType` 时按 `ACCOUNT` 登录。三种方式各自独立匹配，返回的 `username` 始终是账号登录名。
+登录页仅有账号和邮箱两个选项。账号框接受登录名或已登记的手机号，分别传 `ACCOUNT` 或 `PHONE`。邮箱登录传 `EMAIL`。首次登录改密流程见[认证说明](docs/auth-api.md)。
 
 | Tab | POST /api/auth/login 请求体 |
 | --- | --- |

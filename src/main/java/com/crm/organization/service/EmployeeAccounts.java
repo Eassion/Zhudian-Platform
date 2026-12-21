@@ -124,7 +124,7 @@ public class EmployeeAccounts {
         String hash = password == null ? null : passwords.encode(password);
         long accountId;
         if (old == null) {
-            accountId = accounts.insert(name, hash, status);
+            accountId = accounts.insert(name, hash, status == AccountStatus.ACTIVE ? AccountStatus.PENDING : status);
             accounts.linkToEmployee(accountId, id, actor);
         } else {
             accountId = old.id;

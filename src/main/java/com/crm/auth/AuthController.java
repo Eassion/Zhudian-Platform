@@ -10,6 +10,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -52,6 +53,14 @@ class AuthController {
         return sessionResponse(sessions.refresh(refresh), request, true);
     }
 
+    @PostMapping("/first-login")
+    ResponseEntity<Void> firstLogin(@AuthenticationPrincipal Long accountId, @Valid @RequestBody FirstLogin input,
+                                    HttpServletRequest request) {
+        sessions.finishFirstLogin(accountId, input.password());
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO, request)).build();
+    }
+
     @PostMapping("/logout")
     ResponseEntity<Void> logout(@CookieValue(name = REFRESH_COOKIE, required = false) String refresh,
                                 HttpServletRequest request) {
@@ -70,7 +79,7 @@ class AuthController {
         var pair = tokens.get();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.SET_COOKIE, cookie(pair.refreshToken(), pair.refreshLifetime(), request))
-                .body(new Access(pair.sessionId(), pair.username(), pair.accessToken()));
+                .body(new Access(pair.sessionId(), pair.username(), pair.accessToken(), pair.activationRequired()));
     }
 
     private String cookie(String value, Duration lifetime, HttpServletRequest request) {
@@ -83,5 +92,6 @@ class AuthController {
                  @NotBlank @Size(max = 254) String username,
                  @NotBlank @Size(max = 72) String password,
                  @Size(max = 255) String clientId) {}
-    record Access(String sessionId, String username, String accessToken) {}
+    record FirstLogin(@NotBlank @Size(min = 12, max = 72) String password) {}
+    record Access(String sessionId, String username, String accessToken, boolean activationRequired) {}
 }

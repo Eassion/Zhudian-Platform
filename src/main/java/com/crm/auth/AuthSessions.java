@@ -1,5 +1,7 @@
 package com.crm.auth;
 
+import com.crm.common.exception.ApiErrors;
+import com.crm.common.security.PasswordPolicy;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -23,11 +25,13 @@ public class AuthSessions {
     private static final Duration SESSION_LIFETIME = Duration.ofDays(7);
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    private static final String ACTIVE_ACCOUNT = """
-            FROM iam_account a JOIN org_employee e ON e.account_id = a.id
-            WHERE a.status = 'ACTIVE' AND e.employment_status = 'ACTIVE'
-              AND a.password_hash IS NOT NULL AND a.activated
+    // 有初始密码的待激活账号只能取得改密权限。邀请开户没有密码，不能登录。
+    private static final String LOGIN_CONDITION = """
+            e.employment_status = 'ACTIVE' AND a.password_hash IS NOT NULL
+            AND ((a.status = 'ACTIVE' AND a.activated) OR (a.status = 'PENDING' AND NOT a.activated))
             """;
+    private static final String LOGIN_ACCOUNT =
+            " FROM iam_account a JOIN org_employee e ON e.account_id = a.id WHERE " + LOGIN_CONDITION;
 
     private final JdbcClient jdbc;
     private final PasswordEncoder passwords;
@@ -48,10 +52,10 @@ public class AuthSessions {
             default -> " AND a.login_name = ?";
         };
         if ("PHONE".equals(loginType)) identifier = LoginPhone.normalize(identifier);
-        var account = jdbc.sql("SELECT a.id, a.login_name, a.password_hash " + ACTIVE_ACCOUNT
+        var account = jdbc.sql("SELECT a.id, a.login_name, a.password_hash, a.activated " + LOGIN_ACCOUNT
                         + lookup + " FOR UPDATE")
                 .param(identifier).query((row, index) -> new Credentials(row.getLong("id"),
-                        row.getString("login_name"), row.getString("password_hash"))).optional();
+                        row.getString("login_name"), row.getString("password_hash"), !row.getBoolean("activated"))).optional();
         if (password.getBytes(StandardCharsets.UTF_8).length > 72
                 || !passwords.matches(password, account.map(Credentials::passwordHash).orElse(dummyHash))
                 || account.isEmpty()) {
@@ -69,7 +73,7 @@ public class AuthSessions {
                 .params(loginType, clientId, actor.id()).update();
         jdbc.sql("INSERT INTO iam_session (account_id, expires_at) VALUES (?, ?)")
                 .params(actor.id(), expires).update(keys, "id");
-        return Optional.of(issue(keys.getKey().longValue(), actor.username(), now, expires));
+        return Optional.of(issue(keys.getKey().longValue(), actor.username(), now, expires, actor.activationRequired()));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -94,28 +98,44 @@ public class AuthSessions {
         }
 
         var current = session.get();
-        var username = jdbc.sql("SELECT a.login_name " + ACTIVE_ACCOUNT + " AND a.id = ?")
-                .param(current.accountId()).query(String.class).optional();
-        if (username.isEmpty()) {
+        var actor = jdbc.sql("SELECT a.id, a.login_name, NOT a.activated AS activation_required " + LOGIN_ACCOUNT + " AND a.id = ?")
+                .param(current.accountId()).query(Actor.class).optional();
+        if (actor.isEmpty()) {
             deleteSession(id);
             return Optional.empty();
         }
-        return Optional.of(issue(id, username.get(), now, current.expiresAt()));
+        return Optional.of(issue(id, actor.get().loginName(), now, current.expiresAt(), actor.get().activationRequired()));
     }
 
-    public Optional<String> authenticate(String accessToken) {
+    public Optional<Actor> authenticate(String accessToken) {
         if (!hasTokenShape(accessToken)) return Optional.empty();
         return jdbc.sql("""
-                SELECT a.login_name
+                SELECT a.id, a.login_name, NOT a.activated AS activation_required
                 FROM iam_session_token t
                 JOIN iam_session s ON s.id = t.session_id
                 JOIN iam_account a ON a.id = s.account_id
                 JOIN org_employee e ON e.account_id = a.id
                 WHERE t.access_hash = ? AND t.access_expires_at > UTC_TIMESTAMP(6)
                   AND s.expires_at > UTC_TIMESTAMP(6)
-                  AND a.status = 'ACTIVE' AND e.employment_status = 'ACTIVE'
-                  AND a.password_hash IS NOT NULL AND a.activated
-                """).param(digest(accessToken)).query(String.class).optional();
+                """ + " AND " + LOGIN_CONDITION).param(digest(accessToken)).query(Actor.class).optional();
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void finishFirstLogin(long accountId, String password) {
+        if (!PasswordPolicy.isValid(password)) throw ApiErrors.badRequest("密码需至少 12 个字符，最多 72 字节");
+        String initial = jdbc.sql("""
+                SELECT a.password_hash FROM iam_account a JOIN org_employee e ON e.account_id=a.id
+                WHERE a.id=? AND a.status='PENDING' AND NOT a.activated AND e.employment_status='ACTIVE'
+                    AND a.password_hash IS NOT NULL FOR UPDATE
+                """).param(accountId).query(String.class).optional()
+                .orElseThrow(() -> ApiErrors.conflict("账号已激活或不可用"));
+        if (passwords.matches(password, initial)) throw ApiErrors.badRequest("新密码不能与初始密码相同");
+        jdbc.sql("""
+                UPDATE iam_account SET password_hash=?,activated_at=UTC_TIMESTAMP(6),status='ACTIVE'
+                WHERE id=?
+                """).params(passwords.encode(password), accountId).update();
+        // 初始密码签发的所有会话都不能随账号状态变化而获得业务权限。
+        revokeAccount(accountId);
     }
 
     public void revoke(String refreshToken) {
@@ -140,14 +160,16 @@ public class AuthSessions {
         jdbc.sql("DELETE FROM iam_session WHERE id = ?").param(id).update();
     }
 
-    private Tokens issue(long sessionId, String username, LocalDateTime now, LocalDateTime sessionExpiry) {
+    private Tokens issue(long sessionId, String username, LocalDateTime now, LocalDateTime sessionExpiry,
+                         boolean activationRequired) {
         String access = randomToken();
         String refresh = randomToken();
         jdbc.sql("""
                 INSERT INTO iam_session_token (refresh_hash, access_hash, session_id, access_expires_at)
                 VALUES (?, ?, ?, ?)
                 """).params(digest(refresh), digest(access), sessionId, now.plus(ACCESS_LIFETIME)).update();
-        return new Tokens(Long.toString(sessionId), username, access, refresh, Duration.between(now, sessionExpiry));
+        return new Tokens(Long.toString(sessionId), username, access, refresh, Duration.between(now, sessionExpiry),
+                activationRequired);
     }
 
     private static LocalDateTime now() {
@@ -172,9 +194,10 @@ public class AuthSessions {
         }
     }
 
-    private record Credentials(long id, String username, String passwordHash) {}
+    private record Credentials(long id, String username, String passwordHash, boolean activationRequired) {}
+    public record Actor(long id, String loginName, boolean activationRequired) {}
     private record Session(long accountId, LocalDateTime expiresAt) {}
 
     public record Tokens(String sessionId, String username, String accessToken, String refreshToken,
-                         Duration refreshLifetime) {}
+                         Duration refreshLifetime, boolean activationRequired) {}
 }

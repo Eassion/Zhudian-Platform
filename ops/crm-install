@@ -13,7 +13,9 @@ trap 'rm -rf -- "$stage"' EXIT
 head -c 83886081 > "$stage/crm.jar"
 [[ $(stat -c %s "$stage/crm.jar") -le 83886080 ]]
 echo "$digest  $stage/crm.jar" | sha256sum --check -
-latest=$(timeout 20 git ls-remote --exit-code https://github.com/Eassion/Zhudian-Platform.git refs/heads/main | cut -f1)
+latest=$(curl --fail --silent --show-error --retry 2 --retry-all-errors --max-time 9 \
+    -H 'Cache-Control: no-cache' https://api.github.com/repos/Eassion/Zhudian-Platform/git/ref/heads/main |
+    /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
 [[ "$latest" == "$sha" ]] || { echo 'Refusing stale release'; exit 1; }
 
 healthy() {

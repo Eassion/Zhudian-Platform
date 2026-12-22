@@ -55,24 +55,46 @@ def download(url):
     limit = 80 * 1024**2
 
     def fetch(start, end):
-        conn = http.client.HTTPSConnection(parsed.hostname, timeout=45)
-        try:
-            conn.request('GET', path, headers={'Range': f'bytes={start}-{end}'})
-            response = conn.getresponse()
-            prefix = f'bytes {start}-{end}/'
-            content_range = response.getheader('Content-Range', '')
-            if response.status != 206 or not content_range.startswith(prefix):
-                raise ValueError(f'Invalid range response {response.status}')
-            total = int(content_range[len(prefix):])
-            chunk = bytearray()
-            while len(chunk) < end - start + 1:
-                data = response.read(min(65536, end - start + 1 - len(chunk)))
-                if not data or time.monotonic() > deadline:
-                    raise TimeoutError('Incomplete artifact range')
-                chunk.extend(data)
-            return total, chunk
-        finally:
-            conn.close()
+        chunk = bytearray()
+        total = None
+        for attempt in range(4):
+            now = time.monotonic()
+            if now >= deadline:
+                raise TimeoutError('Artifact deadline exceeded')
+            attempt_deadline = min(deadline, now + 90)
+            offset = start + len(chunk)
+            conn = http.client.HTTPSConnection(parsed.hostname, timeout=min(20, deadline - now))
+            try:
+                conn.request('GET', path, headers={'Range': f'bytes={offset}-{end}'})
+                response = conn.getresponse()
+                if response.status in (408, 429, 500, 502, 503, 504):
+                    raise OSError(f'Temporary artifact response {response.status}')
+                prefix = f'bytes {offset}-{end}/'
+                content_range = response.getheader('Content-Range', '')
+                if response.status != 206 or not content_range.startswith(prefix):
+                    raise ValueError(f'Invalid range response {response.status}')
+                size = int(content_range[len(prefix):])
+                if total is not None and size != total:
+                    raise ValueError('Inconsistent archive size')
+                total = size
+                while len(chunk) < end - start + 1:
+                    if time.monotonic() >= attempt_deadline:
+                        raise TimeoutError('Incomplete artifact range')
+                    data = response.read1(min(65536, end - start + 1 - len(chunk)))
+                    if not data:
+                        raise OSError('Incomplete artifact range')
+                    chunk.extend(data)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('Artifact deadline exceeded')
+                return total, chunk
+            except (OSError, http.client.HTTPException) as exc:
+                if attempt == 3 or time.monotonic() >= deadline:
+                    raise
+                print(f'Retrying artifact range {start + len(chunk)}-{end}: {type(exc).__name__}',
+                      file=sys.stderr)
+            finally:
+                conn.close()
+            time.sleep(attempt + 1)
 
     size, _ = fetch(0, 0)
     if not 0 < size <= limit:

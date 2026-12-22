@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from super_admin import ENV, login, server, sql, test_database
+from super_admin import ENV, first_login, login, server, sql, test_database
 
 
 def verify(url, password):
@@ -109,6 +109,7 @@ def verify(url, password):
         admin(f'employees/{first}/roles', 'POST', dict(roleId=role_id, scopeType=scope, departmentId=dept), 201)
     staff_password = secrets.token_urlsafe(24)
     admin(f'employees/{first}/account', 'PUT', dict(loginName='reader', password=staff_password, status='ACTIVE'))
+    staff_password = first_login(url, 'reader', staff_password)
     reader = login(url, 'reader', staff_password)
     reader(f'departments/{other}', expected=404)
     reader(f'departments/{source}/preview', 'POST', dict(operation='COPY'), 403)

@@ -1,0 +1,55 @@
+#!/bin/bash
+# Root-owned. Only accepts a release identity and JAR bytes on stdin.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+[[ $# == 2 && $1 =~ ^[0-9a-f]{40}$ && $2 =~ ^[0-9a-f]{64}$ ]] || exit 2
+sha=$1 digest=$2
+cd /opt/crm-organization
+exec 9>/run/lock/crm-install.lock
+flock -w 30 9
+stage=$(mktemp -d .release.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+head -c 83886081 > "$stage/crm.jar"
+[[ $(stat -c %s "$stage/crm.jar") -le 83886080 ]]
+echo "$digest  $stage/crm.jar" | sha256sum --check -
+latest=$(timeout 20 git ls-remote --exit-code https://github.com/Eassion/Zhudian-Platform.git refs/heads/main | cut -f1)
+[[ "$latest" == "$sha" ]] || { echo 'Refusing stale release'; exit 1; }
+
+healthy() {
+    local actual
+    for attempt in {1..35}; do
+        if curl -fs --max-time 2 http://127.0.0.1:18081/api/auth/csrf | grep -q '"headerName"'; then
+            actual=$(docker compose exec -T app sha256sum /app/crm.jar | cut -f1 -d' ') || return 1
+            [[ "$actual" == "$1" ]] && return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
+restart_app() {
+    docker compose up -d --no-deps --force-recreate --pull never app
+}
+
+old=$(sha256sum crm.jar | cut -d' ' -f1)
+if [[ $(cat REVISION) == "$sha" && "$old" == "$digest" ]]; then
+    healthy "$digest"
+    exit
+fi
+mkdir -p rollback/actions
+cp -p crm.jar REVISION SHA256SUMS rollback/actions/
+printf '%s\n' "$sha" > "$stage/REVISION"
+chmod 0644 "$stage/crm.jar"
+mv -f "$stage/crm.jar" crm.jar
+if restart_app && healthy "$digest" && mv -f "$stage/REVISION" REVISION; then
+    sha256sum crm.jar organization-schema.sql web/index.html > "$stage/SHA256SUMS"
+    mv -f "$stage/SHA256SUMS" SHA256SUMS
+    echo "Healthy release: $sha"
+else
+    echo "Failed release $sha, restoring previous JAR"
+    cp -p rollback/actions/crm.jar "$stage/restore.jar"
+    mv -f "$stage/restore.jar" crm.jar
+    restart_app && healthy "$old" && echo 'Rollback healthy' || echo 'ROLLBACK FAILED'
+    exit 1
+fi

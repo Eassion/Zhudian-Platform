@@ -38,6 +38,20 @@ def request(url, method='GET', body=None, headers=None, client=None, expected=20
         return json.loads(raw) if raw else None
 
 
+def first_login(url, username, initial):
+    client = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+    csrf = request(url + '/auth/csrf', client=client)
+    headers = {csrf['headerName']: csrf['token']}
+    result = request(url + '/auth/login', 'POST', dict(username=username, password=initial), headers, client)
+    assert result['activationRequired']
+    headers['Authorization'] = 'Bearer ' + result['accessToken']
+    request(url + '/auth/me', headers=headers, expected=403)
+    password = secrets.token_urlsafe(24)
+    request(url + '/auth/first-login', 'POST', dict(password=password), headers, client, 204)
+    request(url + '/auth/me', headers=headers, expected=401)
+    return password
+
+
 def login(url, username, password, expected=200):
     client = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
     csrf = request(url + '/auth/csrf', client=client)
@@ -105,6 +119,7 @@ def verify(url, password):
     account = dict(loginName='staff', status='ACTIVE')
     staff_password = secrets.token_urlsafe(20)
     admin(path + '/account', 'PUT', dict(account, password=staff_password))
+    staff_password = first_login(url, 'staff', staff_password)
     staff = login(url, 'staff', staff_password)
     staff('employees', expected=403)
     scoped = admin('roles', 'POST', dict(code='STAFF', name='Staff', permissionCodes=['org.employee.read']), 201)

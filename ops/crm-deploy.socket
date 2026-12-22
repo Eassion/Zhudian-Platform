@@ -1,0 +1,12 @@
+[Unit]
+Description=CRM deployment socket for nginx
+
+[Socket]
+ListenStream=/run/crm-deploy.sock
+SocketUser=www-data
+SocketMode=0600
+Accept=yes
+MaxConnections=3
+
+[Install]
+WantedBy=sockets.target

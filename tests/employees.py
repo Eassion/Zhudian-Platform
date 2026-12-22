@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler
 
-from super_admin import ENV, login, request, server, sql, test_database
+from super_admin import ENV, first_login, login, request, server, sql, test_database
 
 
 class Gateway(BaseHTTPRequestHandler):
@@ -71,6 +71,8 @@ def verify(url, password):
     assert worker['employeeNo'] == 'ZD000002' and worker['phone'] is None and worker['phoneHidden']
     w = worker['id']
     wp = f'employees/{w}'
+    assert not admin(wp)['account']['activated']
+    pwd = first_login(url, 'worker', pwd)
     assert admin(wp)['account']['activated'] and admin(wp)['employee']['managerName'] == '系统管理员'
     assert admin('employees?keyword=13800000000')['total'] == admin('employees?phone=1380000')['total'] == 0
     assert admin('employees?keyword=user%40example.com&employeeType=EXTERNAL&activated=true')['total'] == 1
@@ -236,7 +238,7 @@ def verify(url, password):
     promoted = create('无部门超管', employmentStatus='ACTIVE', roleGrants=[dict(roleId=1, scopeType='COMPANY')],
                       account=dict(loginName='backup', password=pwd))
     assert not admin('employees/' + str(promoted['id']))['departments']
-    assert me(auth('backup', pwd))['isSuperAdmin']
+    assert me(auth('backup', first_login(url, 'backup', pwd)))['isSuperAdmin']
     print('PASS: changed recipient, unavailable SMS gateway, atomic departmentless admin creation')
     print('PASS: retry, expiration, rotation, single-use activation, CSRF, statistics, freeze and resignation')
 

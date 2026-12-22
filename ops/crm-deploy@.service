@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify and install CRM Actions build
+
+[Service]
+User=crm-deploy
+ExecStart=/usr/bin/python3 -I /usr/local/lib/crm-deploy/receive.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=240

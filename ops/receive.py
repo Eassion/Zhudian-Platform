@@ -2,6 +2,8 @@
 import hashlib
 import http.client
 import io
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from math import ceil
 import time
 import urllib.parse
 import zipfile
@@ -48,26 +50,52 @@ def download(url):
             or not parsed.hostname or not parsed.hostname.endswith(('.blob.core.windows.net',
                 '.actions.githubusercontent.com', '.githubusercontent.com'))):
         raise ValueError('Invalid storage host')
-    conn = http.client.HTTPSConnection(parsed.hostname, timeout=20)
-    deadline = time.monotonic() + 105
-    try:
-        conn.request('GET', parsed.path + '?' + parsed.query)
-        response = conn.getresponse()
-        if response.status != 200:
-            raise ValueError('Storage refused request')
+    path = parsed.path + '?' + parsed.query
+    deadline = time.monotonic() + 390
+    limit = 80 * 1024**2
+
+    def fetch(start, end):
+        conn = http.client.HTTPSConnection(parsed.hostname, timeout=45)
+        try:
+            conn.request('GET', path, headers={'Range': f'bytes={start}-{end}'})
+            response = conn.getresponse()
+            prefix = f'bytes {start}-{end}/'
+            content_range = response.getheader('Content-Range', '')
+            if response.status != 206 or not content_range.startswith(prefix):
+                raise ValueError(f'Invalid range response {response.status}')
+            total = int(content_range[len(prefix):])
+            chunk = bytearray()
+            while len(chunk) < end - start + 1:
+                data = response.read(min(65536, end - start + 1 - len(chunk)))
+                if not data or time.monotonic() > deadline:
+                    raise TimeoutError('Incomplete artifact range')
+                chunk.extend(data)
+            return total, chunk
+        finally:
+            conn.close()
+
+    size, _ = fetch(0, 0)
+    if not 0 < size <= limit:
+        raise ValueError('Invalid archive size')
+    print(f'Fetching {size} bytes', file=sys.stderr)
+    block = max(256 * 1024, ceil(size / 24))
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        parts = [pool.submit(fetch, i, min(size, i + block) - 1) for i in range(0, size, block)]
+        pending = set(parts)
+        while pending:
+            done, pending = wait(pending, timeout=15, return_when=FIRST_COMPLETED)
+            for part in done:
+                if part.result()[0] != size:
+                    raise ValueError('Inconsistent archive size')
+            print(f'Downloaded {len(parts)-len(pending)}/{len(parts)} parts', flush=True)
         archive = io.BytesIO()
-        limit = 80 * 1024**2
-        while chunk := response.read(256 * 1024):
-            if archive.tell() + len(chunk) > limit or time.monotonic() > deadline:
-                raise ValueError('Artifact too large or too slow')
-            archive.write(chunk)
-        with zipfile.ZipFile(archive) as bundle:
-            entry, = bundle.infolist()
-            if not re.fullmatch(r'crm-backend-[^/]+\.jar', entry.filename) or entry.file_size > limit:
-                raise ValueError('Invalid artifact')
-            return bundle.read(entry)
-    finally:
-        conn.close()
+        for part in parts:
+            archive.write(part.result()[1])
+    with zipfile.ZipFile(archive) as bundle:
+        entry, = bundle.infolist()
+        if not re.fullmatch(r'crm-backend-[^/]+\.jar', entry.filename) or entry.file_size > limit:
+            raise ValueError('Invalid artifact')
+        return bundle.read(entry)
 
 
 def main():
@@ -84,18 +112,20 @@ def main():
     except (jwt.PyJWTError, KeyError, ValueError, TypeError, OSError) as exc:
         print('OIDC verification:', type(exc).__name__, file=sys.stderr)
         reply(403, 'Invalid deployment identity')
+    # Keep the stream alive across the TLS proxy. Only the final verified receipt means success.
+    print('HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nAuthorized', flush=True)
     try:
         body = download(stream.read(size).decode('ascii'))
     except (OSError, http.client.HTTPException, ValueError, zipfile.BadZipFile) as exc:
         print('Artifact retrieval:', type(exc).__name__, file=sys.stderr)
-        reply(502, 'Artifact retrieval failed')
+        return print('Artifact retrieval failed')
     if hashlib.sha256(body).hexdigest() != digest:
-        reply(400, 'JAR checksum mismatch')
+        return print('JAR checksum mismatch')
     result = subprocess.run(['sudo', '-n', '/usr/local/sbin/crm-install', sha, digest],
                             input=body, stdout=sys.stderr)
     if result.returncode != 0:
-        reply(502, 'Deployment failed. Check server journal and rollback status.')
-    reply(200, f'deployed {sha} {digest}')
+        return print('Deployment failed. Check server journal and rollback status.')
+    print(f'deployed {sha} {digest}')
 
 
 if __name__ == '__main__':

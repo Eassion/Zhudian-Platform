@@ -7,4 +7,4 @@ ExecStart=/usr/bin/python3 -I /usr/local/lib/crm-deploy/receive.py
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
-RuntimeMaxSec=240
+RuntimeMaxSec=570

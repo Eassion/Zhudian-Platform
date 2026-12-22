@@ -1,6 +1,6 @@
 # CRM 后端自动部署
 
-每次推送到 main 触发一次 [CRM backend](../.github/workflows/backend.yml)。同一次推送包含多个提交时，部署该推送的最后一个提交。也可在 Actions 页面选择 main 手动运行。构建需要 Java 21，三组集成测试在运行器的 MySQL 8.4 临时库中执行。只有测试通过的 JAR 才会进入部署任务。较旧的提交不能覆盖当前 main。
+每次推送到 main 触发一次 [CRM backend](../.github/workflows/backend.yml)。同一次推送包含多个提交时，部署该推送的最后一个提交。也可在 Actions 页面选择 main 手动运行。构建需要 Java 21，三组集成测试在运行器的 MySQL 8.4 临时库中执行。只有测试通过的 JAR 才会进入部署任务。运行器发送短期下载链接，服务器从 GitHub 的构建产物存储拉取文件并检查摘要。较旧的提交不能覆盖当前 main。
 
 ## 发布边界
 

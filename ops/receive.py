@@ -1,5 +1,10 @@
 """One buffered POST from the local nginx socket. Run as crm-deploy, never as root."""
 import hashlib
+import http.client
+import io
+import time
+import urllib.parse
+import zipfile
 import re
 import subprocess
 import sys
@@ -36,6 +41,35 @@ def authorize(token, digest):
     return claims['sha']
 
 
+def download(url):
+    # Only signed GitHub artifact storage URLs, never follow redirects or log the query.
+    parsed = urllib.parse.urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.port not in (None, 443) or parsed.username
+            or not parsed.hostname or not parsed.hostname.endswith(('.blob.core.windows.net',
+                '.actions.githubusercontent.com', '.githubusercontent.com'))):
+        raise ValueError('Invalid storage host')
+    conn = http.client.HTTPSConnection(parsed.hostname, timeout=20)
+    deadline = time.monotonic() + 105
+    try:
+        conn.request('GET', parsed.path + '?' + parsed.query)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError('Storage refused request')
+        archive = io.BytesIO()
+        limit = 80 * 1024**2
+        while chunk := response.read(256 * 1024):
+            if archive.tell() + len(chunk) > limit or time.monotonic() > deadline:
+                raise ValueError('Artifact too large or too slow')
+            archive.write(chunk)
+        with zipfile.ZipFile(archive) as bundle:
+            entry, = bundle.infolist()
+            if not re.fullmatch(r'crm-backend-[^/]+\.jar', entry.filename) or entry.file_size > limit:
+                raise ValueError('Invalid artifact')
+            return bundle.read(entry)
+    finally:
+        conn.close()
+
+
 def main():
     stream = sys.stdin.buffer
     if stream.readline(128).split()[:2] != [b'POST', b'/backend']:
@@ -43,15 +77,19 @@ def main():
     headers = parse_headers(stream)
     digest = headers.get('X-SHA256', '')
     size = int(headers.get('Content-Length', '0'))
-    if not re.fullmatch('[a-f0-9]{64}', digest) or not 0 < size <= 80 * 1024**2:
+    if not re.fullmatch('[a-f0-9]{64}', digest) or not 0 < size <= 8192:
         reply(400, 'Invalid deployment metadata')
     try:
         sha = authorize(headers.get('Authorization', '').removeprefix('Bearer '), digest)
     except (jwt.PyJWTError, KeyError, ValueError, TypeError, OSError) as exc:
         print('OIDC verification:', type(exc).__name__, file=sys.stderr)
         reply(403, 'Invalid deployment identity')
-    body = stream.read(size)
-    if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
+    try:
+        body = download(stream.read(size).decode('ascii'))
+    except (OSError, http.client.HTTPException, ValueError, zipfile.BadZipFile) as exc:
+        print('Artifact retrieval:', type(exc).__name__, file=sys.stderr)
+        reply(502, 'Artifact retrieval failed')
+    if hashlib.sha256(body).hexdigest() != digest:
         reply(400, 'JAR checksum mismatch')
     result = subprocess.run(['sudo', '-n', '/usr/local/sbin/crm-install', sha, digest],
                             input=body, stdout=sys.stderr)

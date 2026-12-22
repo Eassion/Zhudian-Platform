@@ -12,7 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
-      attempt: ${{ steps.build-id.outputs.attempt }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.digest.outputs.sha }}
     services:
       mysql:
         image: mysql:8.4
@@ -33,8 +34,6 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - id: build-id
-        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Build and verify
         run: ./mvnw -B -ntp clean verify
       - name: Integration tests on disposable databases
@@ -46,7 +45,14 @@ jobs:
           python3 -B tests/super_admin.py
           python3 -B tests/departments.py
           python3 -B tests/employees.py
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - name: Identify tested JAR
+        id: digest
+        run: |
+          jars=(target/crm-backend-*.jar)
+          [[ ${#jars[@]} == 1 && -f "${jars[0]}" ]]
+          echo "sha=$(sha256sum "${jars[0]}" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: backend-${{ github.run_attempt }}
           path: target/crm-backend-*.jar
@@ -67,11 +73,10 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: backend-${{ needs.verify.outputs.attempt }}
       - name: Deploy verified JAR and wait for health check
         env:
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -79,16 +84,19 @@ jobs:
             echo "A newer main commit supersedes this run."
             exit 0
           fi
-          jars=(crm-backend-*.jar)
-          [[ ${#jars[@]} == 1 && -f "${jars[0]}" ]]
-          digest=$(sha256sum "${jars[0]}" | cut -d ' ' -f1)
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ && "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          url=$(curl -fsS --max-time 20 -o /dev/null -w '%{redirect_url}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip")
+          [[ "$url" == https://* ]]
+          echo "::add-mask::$url"
           token=$(curl -fsS --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crm-backend-$digest" | jq -er .value)
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crm-backend-$DIGEST" | jq -er .value)
           echo "::add-mask::$token"
           # The server routes HTTPS on port 80. Verify TLS against the IP, use a dedicated virtual host.
           response=$(curl --silent --show-error --fail-with-body --max-time 235 --connect-timeout 15 \
-            -H 'Host: crm-deploy.internal' -H "Authorization: Bearer $token" -H "X-SHA256: $digest" \
-            -H 'Content-Type: application/octet-stream' --data-binary "@${jars[0]}" \
+            -H 'Host: crm-deploy.internal' -H "Authorization: Bearer $token" -H "X-SHA256: $DIGEST" \
+            -H 'Content-Type: text/plain' --data-binary "$url" \
             https://124.223.204.43:80/backend) || { echo "$response"; exit 1; }
           echo "$response"
-          [[ "$response" == "deployed $GITHUB_SHA $digest" ]]
+          [[ "$response" == "deployed $GITHUB_SHA $DIGEST" ]]

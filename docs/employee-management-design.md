@@ -130,6 +130,8 @@
 
 以下为 P1 完整请求。P0 可省略 `account` 只建档，或沿用 `loginName / password / status` 开通账号。仅在 P1 开放 `PHONE` 和 `sendInvitation`。
 
+管理端也可在新建时提交 `generateInitialPassword: true` 与 `account.loginMethod: PHONE / EMAIL`，由服务端生成每个账号的随机初始密码。操作者须有员工维护和账号维护权限。生成密码的请求不传 `account.password`，且不能同时发送邀请。生成的密码只随创建回执的 `initialPassword` 字段返回，响应禁止缓存。账号保持待激活，首次登录须改密后才能访问业务接口。
+
 ```json
 {
   "employeeNo": null, "name": "张三", "phone": "13800000000", "phoneHidden": false,

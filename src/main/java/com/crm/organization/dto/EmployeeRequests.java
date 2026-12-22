@@ -67,6 +67,7 @@ public final class EmployeeRequests {
         @JsonSetter(nulls = Nulls.FAIL) public Boolean phoneHidden;
         @JsonSetter(nulls = Nulls.FAIL) public EmployeeType employeeType;
         @Valid @JsonSetter(nulls = Nulls.FAIL) public Provision account;
+        public Boolean generateInitialPassword;
         @JsonSetter(nulls = Nulls.FAIL) public Set<@Valid @NotNull GrantInput> roleGrants;
 
         @JsonSetter

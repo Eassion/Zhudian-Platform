@@ -11,6 +11,7 @@ import com.crm.organization.service.EmployeeService;
 import com.crm.organization.vo.EmployeeDetail;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -98,7 +99,9 @@ class EmployeeController {
     @PostMapping("/employees")
     ResponseEntity<EmployeeDetail> addEmployee(Principal actor, @Valid @RequestBody EmployeeInput input) {
         EmployeeDetail created = commands.save(actor.getName(), null, input);
-        return ResponseEntity.created(URI.create("/api/org/employees/" + created.employee().fields().id())).body(created);
+        return ResponseEntity.created(URI.create("/api/org/employees/" + created.employee().fields().id()))
+                .cacheControl(CacheControl.noStore())
+                .body(created);
     }
 
     // 更新指定员工的资料、直属上级和在职状态。

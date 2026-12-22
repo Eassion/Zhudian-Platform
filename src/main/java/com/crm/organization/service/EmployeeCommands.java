@@ -7,6 +7,7 @@ import com.crm.organization.vo.EmployeeDetail;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.security.SecureRandom;
 import java.util.*;
 
 import static com.crm.organization.dto.EmployeeRequests.*;
@@ -15,6 +16,8 @@ import static com.crm.organization.service.OrganizationAccess.*;
 
 @Service
 public class EmployeeCommands {
+    private static final SecureRandom RANDOM = new SecureRandom();
+
     private final OrganizationWrites writes;
     private final OrganizationAccess access;
     private final EmployeeService employees;
@@ -43,24 +46,44 @@ public class EmployeeCommands {
         Saved saved = writes.runIdentityChange(() -> {
             long actor = access.employeeId(login);
             access.requireCompany(actor, EMPLOYEE_MANAGE);
-            if (input.account != null) access.requireCompany(actor, ACCOUNT_MANAGE);
+            Provision provision = input.account;
+            if (provision != null) access.requireCompany(actor, ACCOUNT_MANAGE);
             if (input.roleGrants != null) access.requireCompany(actor, ROLE_ASSIGN);
+            String initialPassword = null;
+            if (Boolean.TRUE.equals(input.generateInitialPassword)) {
+                if (id != null || provision == null || provision.password() != null
+                        || Boolean.TRUE.equals(provision.sendInvitation())
+                        || (provision.loginMethod() != LoginMethod.PHONE && provision.loginMethod() != LoginMethod.EMAIL)) {
+                    throw ApiErrors.badRequest("仅为新建的手机或邮箱登录账号生成初始密码");
+                }
+                byte[] bytes = new byte[18];
+                RANDOM.nextBytes(bytes);
+                initialPassword = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+                provision = new Provision(provision.loginName(), initialPassword, AccountStatus.PENDING,
+                        provision.loginMethod(), false, null);
+            }
             if (id != null) employees.requireEmployee(id);
             var previous = id == null ? null : accounts.contact(id);
             long target = employees.saveProfile(actor, id, input);
-            if (previous != null) accounts.contactsChanged(actor, target, previous, input.account != null);
-            LoginMethod method = input.account == null ? null : accounts.save(actor, target, input.account);
+            if (previous != null) accounts.contactsChanged(actor, target, previous, provision != null);
+            LoginMethod method = provision == null ? null : accounts.save(actor, target, provision);
             if (input.roleGrants != null) {
                 var change = roles.planGrants(actor, target, RoleMode.REPLACE, input.roleGrants);
                 if (change != null) change.run();
             }
             ActivationService.Job job = null;
-            if (input.account != null && Boolean.TRUE.equals(input.account.sendInvitation())) {
-                Channel channel = input.account.channel() != null ? input.account.channel()
+            if (provision != null && Boolean.TRUE.equals(provision.sendInvitation())) {
+                Channel channel = provision.channel() != null ? provision.channel()
                         : method == LoginMethod.PHONE ? Channel.SMS : Channel.EMAIL;
                 job = invitations.enqueue(target, channel);
             }
-            return new Saved(queries.afterWrite(actor, target), job);
+            EmployeeDetail detail = queries.afterWrite(actor, target);
+            if (initialPassword != null) {
+                var summaries = new LinkedHashMap<>(detail.summaries());
+                summaries.put("initialPassword", initialPassword);
+                detail = new EmployeeDetail(detail.employee(), detail.departments(), summaries);
+            }
+            return new Saved(detail, job);
         });
         if (saved.job != null) invitations.dispatch(saved.job.id());
         return saved.detail;

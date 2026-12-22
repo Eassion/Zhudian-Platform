@@ -16,14 +16,15 @@ import static com.crm.organization.model.EmployeeModels.*;
 public final class EmployeeRequests {
     private EmployeeRequests() {}
 
-    public enum SortBy { id, employeeNo, name, jobTitle, entryDate }
+    public enum SortBy { id, employeeNo, name, jobTitle, entryDate, primaryDepartment, phone, roles, activated }
     public enum Direction { ASC, DESC }
     public enum RoleMode { ADD, REMOVE, REPLACE }
     public enum DepartmentMode { CHANGE_PRIMARY, ADD_ADDITIONAL, REMOVE_ADDITIONAL, REPLACE }
     public enum Channel { EMAIL, SMS }
 
     public record Search(@Size(max = 128) String keyword, @Positive Long departmentId, Boolean includeChildren,
-                         @Positive Long roleId, EmployeeType employeeType, EmploymentStatus status,
+                         @Positive Long roleId, Set<@NotNull @Positive Long> roleIds,
+                         EmployeeType employeeType, EmploymentStatus status,
                          AccountStatus accountStatus, Boolean activated, @Size(max = 128) String name,
                          @Size(max = 128) String jobTitle, @Size(max = 32) String phone,
                          SortBy sortBy, Direction sortOrder, @Min(0) Integer page, @Min(1) @Max(100) Integer size) {

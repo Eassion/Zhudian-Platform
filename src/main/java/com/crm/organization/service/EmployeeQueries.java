@@ -3,6 +3,7 @@ package com.crm.organization.service;
 import com.crm.common.exception.ApiErrors;
 import com.crm.common.web.Page;
 import com.crm.organization.dto.EmployeeRequests.Search;
+import com.crm.organization.dto.EmployeeRequests.SortBy;
 import com.crm.organization.model.DepartmentScope;
 import com.crm.organization.repository.EmployeeRepository;
 import com.crm.organization.repository.RoleRepository;
@@ -48,8 +49,13 @@ public class EmployeeQueries {
         var scope = access.scope(actor, EMPLOYEE_READ);
         boolean accounts = access.hasCompany(actor, ACCOUNT_READ);
         boolean grants = access.hasCompany(actor, ROLE_READ);
-        if (!accounts && (q.accountStatus() != null || q.activated() != null)) throw ApiErrors.forbidden("无权筛选账号");
-        if (!grants && q.roleId() != null) throw ApiErrors.forbidden("无权筛选角色");
+        boolean filterRoles = q.roleIds() != null && !q.roleIds().isEmpty();
+        if (!accounts && (q.accountStatus() != null || q.activated() != null || q.sortBy() == SortBy.activated)) {
+            throw ApiErrors.forbidden("无权按账号筛选或排序");
+        }
+        if (!grants && (q.roleId() != null || filterRoles || q.sortBy() == SortBy.roles)) {
+            throw ApiErrors.forbidden("无权按角色筛选或排序");
+        }
 
         var params = new HashMap<String, Object>();
         var where = new StringBuilder(FROM);
@@ -86,12 +92,31 @@ public class EmployeeQueries {
         filter(where, params, "account", Objects.toString(q.accountStatus(), null), "a.status=:account");
         filter(where, params, "activated", q.activated(), "COALESCE(a.activated,FALSE)=:activated");
         filter(where, params, "role", q.roleId(), "EXISTS (SELECT 1 FROM iam_employee_role g WHERE g.employee_id=e.id AND g.role_id=:role)");
+        if (filterRoles) {
+            filter(where, params, "roleIds", q.roleIds(), """
+                    EXISTS (SELECT 1 FROM iam_employee_role g WHERE g.employee_id=e.id AND g.role_id IN (:roleIds))
+                    """);
+        }
         String column = switch (q.sortBy()) {
             case id -> "e.id";
             case name -> "e.name";
             case jobTitle -> "e.job_title";
             case employeeNo -> "e.employee_no";
             case entryDate -> "e.entry_date";
+            case primaryDepartment -> """
+                    (SELECT d.name FROM org_employee_department m JOIN org_department d ON d.id=m.department_id
+                     WHERE m.employee_id=e.id AND m.is_primary%s)
+                    """.formatted(scope.company() ? "" : " AND m.department_id IN (:visible)");
+            case phone -> """
+                    CASE WHEN e.phone_status OR e.phone IS NULL THEN NULL
+                         WHEN CHAR_LENGTH(e.phone)<8 THEN '****'
+                         ELSE CONCAT(LEFT(e.phone,3),'****',RIGHT(e.phone,4)) END
+                    """;
+            case roles -> """
+                    (SELECT r.name FROM iam_employee_role g JOIN iam_role r ON r.id=g.role_id
+                     WHERE g.employee_id=e.id ORDER BY r.id LIMIT 1)
+                    """;
+            case activated -> "a.activated";
         };
         long total = jdbc.sql("SELECT COUNT(*)" + where).params(params).query(Long.class).single();
         params.put("size", q.size());

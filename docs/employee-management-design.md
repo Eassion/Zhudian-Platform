@@ -67,12 +67,13 @@
 | `keyword` | string，可选 | 现有姓名、工号搜索扩展至可搜索的手机号、邮箱，保留 128 字符上限 |
 | `departmentId`、`includeChildren` | long、boolean，默认 false | 指定部门时可展开下级，主属和兼职均可命中 |
 | `roleId` | long | 按已分配的角色筛选，需要角色读取权限 |
+| `roleIds` | long 集合 | 逗号分隔，命中任一已分配角色，需要角色读取权限。可与部门查询组合 |
 | `employeeType` | string | `INTERNAL` 内部、`EXTERNAL` 外部，映射 `is_outer` |
 | `status` | string | 任职状态 `PENDING / ACTIVE / LEFT` |
 | `accountStatus` | string | 账号状态 `PENDING / ACTIVE / FROZEN / DISABLED` |
 | `activated` | boolean | P1 启用，按是否完成首次激活筛选 |
 | `name`、`jobTitle`、`phone` | string | 姓名、职位、联系电话独立筛选，与其他条件取交集 |
-| `sortBy`、`sortOrder` | string | 建议允许 `id / employeeNo / name / jobTitle / entryDate`，方向 `ASC / DESC`，默认 `id ASC`。非法字段返回 400 |
+| `sortBy`、`sortOrder` | string | 支持 `id / employeeNo / name / jobTitle / entryDate / primaryDepartment / phone / roles / activated`，方向 `ASC / DESC`，默认 `id ASC`。部门只按可见的主部门排序，电话只按脱敏结果排序，角色按首个显示的角色名称排序。角色及激活排序分别需要角色及账号读取权限 |
 | `page`、`size` | integer | 从 0 开始，默认 0 和 20，每页 1～100 条 |
 
 ```json

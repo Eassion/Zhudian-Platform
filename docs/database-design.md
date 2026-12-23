@@ -1,10 +1,32 @@
 # CRM 数据库表设计
 
-依据 [MySQL 8.4 建表脚本](../organization-schema.sql) 整理，涵盖 18 张表的 141 个字段，以及 1 个视图的 3 个输出字段。
+依据 [MySQL 8.4 建表脚本](../organization-schema.sql) 整理，涵盖 18 张表的 142 个字段，以及 1 个视图的 3 个输出字段。
 
-[账号与登录](#账号与登录) · [部门与任职](#部门与任职) · [员工与关联资料](#员工与关联资料) · [角色与权限](#角色与权限) · [部门层级视图](#部门层级视图)
+[系统参数](#系统参数) · [账号与登录](#账号与登录) · [部门与任职](#部门与任职) · [员工与关联资料](#员工与关联资料) · [角色与权限](#角色与权限) · [部门层级视图](#部门层级视图)
 
 每张表的字段按建表脚本中的列顺序排列。`DATETIME(6)` 按 UTC 保存，精度为微秒。`BOOLEAN` 在 MySQL 中对应 `TINYINT(1)`。“可空”按数据库定义填写。“—”表示没有默认值，生成列由数据库计算。
+
+## 系统参数
+
+### `sys_config` 系统参数配置表
+
+内置两条后端专用参数。`security.page_watermark` 保存 `{"enabled":false,"size":"SMALL"}`，修改时一起保存开关和尺寸、校验同一个版本号。`security.default_password` 保存[新员工默认密码](../README.md#新员工默认密码)，未配置时为 JSON `null`，禁止设为可见。
+
+| 字段 | 类型 | 可空 | 默认值或生成方式 | 字段说明 |
+| --- | --- | :---: | --- | --- |
+| `id` | BIGINT | 否 | 自增 | 主键 |
+| `category` | VARCHAR(64) | 否 | — | 参数分组，有索引 |
+| `config_name` | VARCHAR(128) | 否 | — | 参数名称 |
+| `config_key` | VARCHAR(128) | 否 | — | 唯一参数键 |
+| `config_value` | JSON | 否 | — | 参数值 |
+| `config_type` | VARCHAR(16) | 否 | SYSTEM | SYSTEM 禁止删除、改键和转为 CUSTOM，CUSTOM 为自定义 |
+| `visible` | BOOLEAN | 否 | FALSE | 是否允许前端按键读取 |
+| `description` | VARCHAR(500) | 是 | NULL | 参数说明 |
+| `version` | BIGINT | 否 | 1 | 乐观锁版本号，至少为 1 |
+| `created_by` | BIGINT | 是 | NULL | 创建人员工 ID，外键 |
+| `created_at` | DATETIME(6) | 否 | 当前时间 | 创建时间 |
+| `updated_by` | BIGINT | 是 | NULL | 最后修改人员工 ID，外键 |
+| `updated_at` | DATETIME(6) | 否 | 当前时间 | 修改时自动更新 |
 
 ## 账号与登录
 
@@ -31,25 +53,6 @@
 | `client_id` | `VARCHAR(255)` | 是 | `NULL` | 最近一次成功登录时客户端提供的终端 ID，未传入时为空 |
 | `created_at` | `DATETIME(6)` | 否 | `CURRENT_TIMESTAMP(6)` | 账号创建时间 |
 | `updated_at` | `DATETIME(6)` | 否 | `CURRENT_TIMESTAMP(6)` | 账号记录最后更新时间。数据有变化时自动更新 |
-
-### `iam_activation_invitation` 激活邀请
-
-保存账号的一次性邀请和投递任务，凭证与收件地址仅存摘要。
-
-| 字段 | 类型 | 可空 | 默认值或生成方式 | 字段说明 |
-| --- | --- | :---: | --- | --- |
-| `id` | `BIGINT` | 否 | 自增 | 邀请主键 |
-| `account_id` | `BIGINT` | 否 | — | 关联登录账号 |
-| `channel` | `VARCHAR(8)` | 否 | — | EMAIL 或 SMS |
-| `destination_hash` | `BINARY(32)` | 否 | — | 接收地址摘要 |
-| `token_hash` | `BINARY(32)` | 是 | `NULL` | 一次性凭证摘要，唯一 |
-| `created_at` | `DATETIME(6)` | 否 | `CURRENT_TIMESTAMP(6)` | 邀请创建时间，用于限频 |
-| `expires_at` | `DATETIME(6)` | 是 | `NULL` | 本次签发的有效期截止时间 |
-| `used_at` | `DATETIME(6)` | 是 | `NULL` | 完成激活时间 |
-| `revoked_at` | `DATETIME(6)` | 是 | `NULL` | 作废时间 |
-| `sent_at` | `DATETIME(6)` | 是 | `NULL` | 网关确认接收时间 |
-| `attempts` | `INT` | 否 | `0` | 已尝试投递次数 |
-| `next_attempt_at` | `DATETIME(6)` | 是 | `NULL` | 下次可领取时间，空表示停止调度 |
 
 ### `iam_session` 登录会话
 

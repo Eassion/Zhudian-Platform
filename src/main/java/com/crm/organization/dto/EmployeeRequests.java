@@ -1,6 +1,7 @@
 package com.crm.organization.dto;
 
 import com.crm.organization.dto.RoleRequests.GrantInput;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
@@ -20,7 +21,6 @@ public final class EmployeeRequests {
     public enum Direction { ASC, DESC }
     public enum RoleMode { ADD, REMOVE, REPLACE }
     public enum DepartmentMode { CHANGE_PRIMARY, ADD_ADDITIONAL, REMOVE_ADDITIONAL, REPLACE }
-    public enum Channel { EMAIL, SMS }
 
     public record Search(@Size(max = 128) String keyword, @Positive Long departmentId, Boolean includeChildren,
                          @Positive Long roleId, Set<@NotNull @Positive Long> roleIds,
@@ -67,7 +67,7 @@ public final class EmployeeRequests {
         @JsonSetter(nulls = Nulls.FAIL) public Boolean phoneHidden;
         @JsonSetter(nulls = Nulls.FAIL) public EmployeeType employeeType;
         @Valid @JsonSetter(nulls = Nulls.FAIL) public Provision account;
-        public Boolean generateInitialPassword;
+        @AssertFalse(message = "开户使用系统配置的初始密码") public Boolean generateInitialPassword;
         @JsonSetter(nulls = Nulls.FAIL) public Set<@Valid @NotNull GrantInput> roleGrants;
 
         @JsonSetter
@@ -81,7 +81,13 @@ public final class EmployeeRequests {
             @Positive Long primaryDepartmentId, Set<@NotNull @Positive Long> additionalDepartmentIds) {}
 
     public record Provision(@Size(max = 128) String loginName, @Size(max = 72) String password,
-                            AccountStatus status, LoginMethod loginMethod, Boolean sendInvitation, Channel channel) {}
+                            AccountStatus status, LoginMethod loginMethod) {
+        // 避免旧客户端发送已废弃的开户选项时被静默转为默认密码开户。
+        @JsonAnySetter
+        public void rejectUnknownOption(String key, Object value) {
+            throw new IllegalArgumentException("不支持的开户参数");
+        }
+    }
 
     public record AccountInput(@NotBlank @Size(max = 128) String loginName,
                                @Size(min = 12, max = 72) String password,
@@ -102,8 +108,4 @@ public final class EmployeeRequests {
         @NotEmpty @Size(max = 100) public Set<@Positive @NotNull Long> employeeIds;
         @NotNull public DepartmentMode mode;
     }
-
-    public record Invitation(@NotNull Channel channel) {}
-    public record Activation(@NotBlank @Size(max = 128) String activationToken,
-                             @NotBlank @Size(min = 12, max = 72) String password) {}
 }

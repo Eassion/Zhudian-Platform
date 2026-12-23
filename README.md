@@ -38,16 +38,19 @@ export CRM_DB_PASSWORD='<数据库密码>'
 
 服务默认监听 `127.0.0.1:8080`，可由 `CRM_SERVER_ADDRESS` 和 `CRM_SERVER_PORT` 配置。登录身份、账号状态和角色权限均取自 MySQL。组织架构写入使用进程内锁，账号、任职与授权变更还在事务中锁定超管角色，以串行检查最后一名有效超管。
 
-### 员工激活邀请投递
+### 新员工默认密码
 
-[员工管理接口设计](docs/employee-management-design.md)列出全部 17 个新增或扩展接口，包括组合保存、批量变更、激活统计和独立财务权限。管理员直接设密无需配置投递网关。使用邀请开户时，按渠道配置受信的网关。
+直接开户前，在导入脚本的同一 MySQL 连接中把 `@crm_default_password` 设为部署环境的密码字符串，或在导入后用下列参数化 SQL 设置。第一个参数绑定密码，第二个参数绑定当前版本（初始为 1）。更新应影响一行，若为零行则重新确认版本。
 
-| 环境变量 | 用途 |
-| --- | --- |
-| `CRM_ACTIVATION_EMAIL_URL`、`CRM_ACTIVATION_SMS_URL` | 各渠道的 HTTP POST 接收地址。要求 HTTPS，仅回环地址允许 HTTP |
-| `CRM_ACTIVATION_EMAIL_KEY`、`CRM_ACTIVATION_SMS_KEY` | 可选，按渠道设置网关认证用的 Bearer 密钥 |
+```sql
+UPDATE sys_config
+SET config_value = JSON_QUOTE(?), version = version + 1
+WHERE config_key = 'security.default_password' AND version = ?;
+```
 
-网关接收 JSON 对象 `{"channel":"EMAIL","destination":"employee@example.com","activationToken":"<一次性凭证>","expiresIn":1800}`，负责按模板发送邮件或短信，接收成功返回 2xx。网关不得记录请求正文。未配置渠道返回 503，组合建档同时回滚。网关临时失败时，已提交的员工保留，单独发邀请返回 202。服务每 15 秒扫描任务，每次间隔至少 60 秒，含首次投递最多尝试三次，重试时轮换凭证。可按 `iam_activation_invitation` 的 `attempts`、`sent_at`、`revoked_at` 和 `next_attempt_at` 排查投递结果。
+密码至少 12 个字符，UTF-8 最多 72 字节。未注入时初值为 JSON `null`。配置缺失或无效时直接开户返回 503，组合建档一并回滚。单独建档和系统管理员初始化不需要此配置。
+
+该配置以明文 JSON 字符串保存，应限制数据库及备份的读取权限，避免将密码写入脚本、日志和命令历史。每次直接开户重新读取并独立生成 BCrypt 哈希，创建响应不返回密码。配置变更只影响后续开户。知道共享密码的人可能抢先激活其他待激活账号，需控制分发范围。
 
 ## 首次登录
 
@@ -63,7 +66,7 @@ export CRM_DB_PASSWORD='<数据库密码>'
 
 只有超管能授予或撤销内置角色、维护超管的员工资料和任职、绑定其飞书账号。给在职员工授予超管后，可用 `{"primaryDepartmentId":null,"additionalDepartmentIds":[]}` 清空任职。撤销在职超管前须先安排有效主部门。冻结、停用、离职或撤权若会导致没有可登录的超管，接口返回 409。
 
-运行 `./mvnw verify` 后可用 `python3 -B tests/super_admin.py` 验证超管权限，用 `python3 -B tests/employees.py` 验证员工管理及本地模拟投递，用 `python3 -B tests/departments.py` 验证部门管理、事务回滚和跨实例确认。测试在本机 MySQL 3306 创建并清理独立临时库，使用 `CRM_DB_USER` 和 `CRM_DB_PASSWORD`，需要建库权限。
+运行 `./mvnw verify` 后可用 `python3 -B tests/super_admin.py` 验证超管权限，用 `python3 -B tests/employees.py` 验证员工管理及首次改密，用 `python3 -B tests/departments.py` 验证部门管理、事务回滚和跨实例确认。测试在本机 MySQL 3306 创建并清理独立临时库，使用 `CRM_DB_USER` 和 `CRM_DB_PASSWORD`，需要建库权限。
 
 ## 登录与续期
 
@@ -72,7 +75,7 @@ export CRM_DB_PASSWORD='<数据库密码>'
 | `GET /api/auth/csrf` | 返回 CSRF 请求头名称与值，并设置 CSRF Cookie |
 | `POST /api/auth/login` | 接收登录方式、账号、邮箱或手机号及密码，返回 `accessToken`、`username`、`sessionId` 和 `activationRequired`，并设置刷新 Cookie |
 | `GET /api/auth/me` | 通过 Bearer 令牌查询本人身份、角色和有效权限范围 |
-| `POST /api/auth/activate` | 使用一次性邀请凭证及新密码激活，成功返回 204 |
+| `POST /api/auth/first-login` | 待激活员工使用受限会话修改初始密码，成功返回 204 |
 | `POST /api/auth/refresh` | 使用刷新 Cookie 续期，返回新的 Access Token，并轮换 Refresh Token |
 | `POST /api/auth/logout` | 撤销当前会话并清除刷新 Cookie，返回 204 |
 
@@ -107,6 +110,7 @@ export CRM_DB_PASSWORD='<数据库密码>'
 | `POST /departments/{id}/preview` | 预览合并、停用、复制或删除的影响，返回冲突与确认凭据 |
 | `POST /departments/{id}/merge`、`/disable`、`/copy` | 提交目标和确认凭据后合并、级联停用或复制 |
 | `DELETE /departments/{id}` | 用 `X-Department-Confirmation` 请求头确认删除，成功返回 204。存在子部门（含停用）、员工任职、所属角色或部门授权时返回 409 |
+| `GET /page-watermark` | 查询当前登录员工的[页面水印](docs/api-design.md#页面水印) |
 | `GET /employees`、`GET /employees/{id}` | 员工分页查询和详情，列表支持 `keyword`、`departmentId`、`status`、`page`、`size` |
 | `POST /employees`、`PUT /employees/{id}` | 建档和编辑资料、直属上级与在职状态。可同时设置任职、账号及角色授权 |
 | `PUT /employees/{id}/departments` | 设置主部门和兼职部门 |
@@ -145,10 +149,10 @@ export CRM_DB_PASSWORD='<数据库密码>'
 {"roleId":2,"scopeType":"DEPARTMENT_TREE","departmentId":2}
 ```
 
-通过单人账号接口直接开通需要密码。编辑账号时省略 `password` 可保留原密码。
+首次直接开户由服务端读取默认密码，禁止提交密码。编辑账号时省略 `password` 可保留原密码。
 
 ```json
-{"loginName":"zhangsan","password":"<设定员工密码>","status":"ACTIVE"}
+{"loginName":"zhangsan","status":"ACTIVE"}
 ```
 
 绑定或换绑飞书账号时，提交企业租户标识和飞书通讯录成员 ID。每位员工最多绑定一个账号，同一租户下的同一个成员已绑定其他员工时返回 409。相同绑定可重复提交，绑定时间保持原值。

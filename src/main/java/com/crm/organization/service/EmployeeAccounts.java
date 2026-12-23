@@ -6,10 +6,12 @@ import com.crm.common.exception.ApiErrors;
 import com.crm.common.security.PasswordPolicy;
 import com.crm.organization.repository.AccountRepository;
 import com.crm.organization.repository.RoleRepository;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Objects;
 
@@ -53,7 +55,7 @@ public class EmployeeAccounts {
             employees.checkAdministratorEdit(actor, id);
             employees.requireEmployee(id);
             save(actor, id, new Provision(input.loginName(), input.password(), input.status(),
-                    input.loginMethod(), false, null));
+                    input.loginMethod()));
             return accounts.findForEmployee(id).orElseThrow();
         });
     }
@@ -93,14 +95,23 @@ public class EmployeeAccounts {
             access.requireDelegable(actor, roles.findAssignedPermissions(id));
             sessions.revokeAccount(account.id);
         }
-        invalidate(account.id);
         if (!configuring) {
             jdbc.sql("UPDATE iam_account SET login_phone=? WHERE id=?")
                     .params(loginPhone(current, account.loginMethod), account.id).update();
         }
     }
 
-    LoginMethod save(long actor, long id, Provision input) {
+    private String defaultPassword() {
+        return jdbc.sql("""
+                SELECT JSON_UNQUOTE(config_value) FROM sys_config
+                WHERE config_key='security.default_password' AND config_type='SYSTEM'
+                  AND NOT visible AND JSON_TYPE(config_value)='STRING'
+                """).query(String.class).optional().filter(PasswordPolicy::isValid)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "新员工默认密码未配置或不符合密码规则"));
+    }
+
+    void save(long actor, long id, Provision input) {
         access.requireDelegable(actor, roles.findAssignedPermissions(id));
         State old = state(id);
         Contact contact = contact(id);
@@ -111,14 +122,16 @@ public class EmployeeAccounts {
                 : old == null ? contact.employeeNo : old.loginName;
         if (name.isBlank()) throw ApiErrors.badRequest("登录名不能为空");
         String password = input.password();
-        boolean invite = Boolean.TRUE.equals(input.sendInvitation());
-        if (password != null && !PasswordPolicy.isValid(password)) throw ApiErrors.badRequest("密码需至少 12 个字符，最多 72 字节");
-        if (invite && password != null) throw ApiErrors.badRequest("邀请激活不能同时指定密码");
-        if (old != null && !old.activated && password != null) throw ApiErrors.conflict("待激活账号须由本人激活");
+        if (old == null) {
+            if (password != null) throw ApiErrors.badRequest("开户时不能指定初始密码");
+            password = defaultPassword();
+        } else if (password != null) {
+            if (!old.activated) throw ApiErrors.conflict("待激活账号须由本人激活");
+            if (!PasswordPolicy.isValid(password)) throw ApiErrors.badRequest("密码需至少 12 个字符，最多 72 字节");
+        }
         AccountStatus status = input.status() != null ? input.status()
-                : old != null ? old.status : invite ? AccountStatus.PENDING : AccountStatus.ACTIVE;
-        if (old == null && password == null && !invite) throw ApiErrors.badRequest("开通账号时需设置密码或发送邀请");
-        if (status == AccountStatus.ACTIVE && password == null && (old == null || !old.activated)) {
+                : old != null ? old.status : AccountStatus.PENDING;
+        if (old != null && !old.activated && status == AccountStatus.ACTIVE) {
             throw ApiErrors.conflict("尚未激活，不能直接启用");
         }
         String hash = password == null ? null : passwords.encode(password);
@@ -132,13 +145,11 @@ public class EmployeeAccounts {
             accounts.update(accountId, name, hash, status);
             if (hash != null || old.status != status || !old.loginName.equals(name) || method != old.loginMethod) {
                 sessions.revokeAccount(accountId);
-                invalidate(accountId);
             }
         }
         jdbc.sql("UPDATE iam_account SET login_method=?,login_phone=? WHERE id=?")
                 .params(method.name(), phone, accountId).update();
         if (old == null || status != old.status) recordFreeze(accountId, status, null);
-        return method;
     }
 
     Runnable planStatus(long actor, long id, AccountStatus requested, String reason) {
@@ -151,7 +162,6 @@ public class EmployeeAccounts {
             if (target == AccountStatus.FROZEN) access.protectLastAdministrator(id);
             accounts.update(old.id, old.loginName, null, target);
             recordFreeze(old.id, target, reason);
-            invalidate(old.id);
             sessions.revokeAccount(old.id);
         };
     }
@@ -160,12 +170,5 @@ public class EmployeeAccounts {
         boolean frozen = status == AccountStatus.FROZEN;
         jdbc.sql("UPDATE iam_account SET frozen_at=IF(?,UTC_TIMESTAMP(6),NULL),frozen_reason=? WHERE id=?")
                 .params(frozen, frozen ? reason : null, id).update();
-    }
-
-    void invalidate(long accountId) {
-        jdbc.sql("""
-                UPDATE iam_activation_invitation SET revoked_at=UTC_TIMESTAMP(6),next_attempt_at=NULL
-                WHERE account_id=? AND used_at IS NULL AND revoked_at IS NULL
-                """).param(accountId).update();
     }
 }

@@ -1,29 +1,13 @@
-"""Employee API acceptance tests. Disposable MySQL schema and loopback-only invitation sink."""
+"""Employee API acceptance tests. Disposable MySQL schema."""
 import json
 import secrets
 import tempfile
-import time
 from concurrent.futures import ThreadPoolExecutor
 from http.cookiejar import CookieJar
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler
 
-from super_admin import ENV, first_login, login, request, server, sql, test_database
-
-
-class Gateway(BaseHTTPRequestHandler):
-    messages = []
-    fail = False
-
-    def do_POST(self):
-        self.messages.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-        self.send_response(503 if self.fail else 204)
-        self.end_headers()
-
-    def log_message(self, *args):
-        pass
+from super_admin import first_login, login, request, server, sql, test_database
 
 
 def verify(url, password):
@@ -63,11 +47,27 @@ def verify(url, password):
     create('预留', employeeNo='ZD000001')
     person = dict(name='测试员工', additionalDepartmentIds=[b], phoneHidden=True, employeeType='EXTERNAL',
                   email=' USER@example.com ', phone='13800000000', managerId=1, **active)
-    account = dict(loginName='worker', status='ACTIVE', password=pwd, loginMethod='PHONE')
+    account = dict(loginName='worker', status='ACTIVE', loginMethod='PHONE')
+    signup = dict(person, account=account)
+    admin('employees', 'POST', dict(signup, generateInitialPassword=True), 400)
+    admin('employees', 'POST', dict(person, account=dict(account, password=pwd)), 400)
+    key = "config_key='security.default_password'"
+    assert sql(f"SELECT JSON_TYPE(config_value),visible,config_type FROM sys_config WHERE {key}") == 'NULL\t0\tSYSTEM'
+    admin('employees', 'POST', signup, 503)
+    sql(f"UPDATE sys_config SET config_value=JSON_QUOTE('short'),version=version+1 WHERE {key}")
+    admin('employees', 'POST', signup, 503)
+    assert admin('employees?keyword=USER')['total'] == 0
+    sql(f"UPDATE sys_config SET config_value=JSON_QUOTE('{pwd}'),version=version+1 WHERE {key}")
     admin('employees', 'POST', dict(person, account=account, roleGrants=[grant, dict(roleId=999, scopeType='COMPANY')]), 404)
     assert sql("SELECT COUNT(*) FROM iam_account WHERE login_name='worker'") == '0'
     assert admin('employees?keyword=USER')['total'] == 0
-    worker = create(**person, account=account, roleGrants=[grant])
+    admin('employees', 'POST', dict(person, account=dict(account, sendInvitation=True)), 400)
+    admin('employees', 'POST', dict(person, account=dict(account, channel='EMAIL')), 400)
+    receipt = admin('employees', 'POST', dict(signup, roleGrants=[grant]), 201)
+    assert 'initialPassword' not in receipt and pwd not in json.dumps(receipt)
+    worker = receipt['employee']
+    next_default = secrets.token_urlsafe(22)
+    sql(f"UPDATE sys_config SET config_value=JSON_QUOTE('{next_default}'),version=version+1 WHERE {key}")
     assert worker['employeeNo'] == 'ZD000002' and worker['phone'] is None and worker['phoneHidden']
     w = worker['id']
     wp = f'employees/{w}'
@@ -91,6 +91,14 @@ def verify(url, password):
     assert me(worker_auth)['permissionCodes'] == ['org.employee.read']
     assert sql("SELECT login_type,client_id,last_login_at IS NOT NULL FROM iam_account WHERE login_name='worker'") == 'PHONE\tweb\t1'
     staff = login(url, 'worker', pwd)
+    assert staff('page-watermark') == dict(enabled=False, size='SMALL', name=person['name'], phone=None)
+    sql("""UPDATE sys_config SET config_value=JSON_OBJECT('enabled',true,'size','LARGE'),version=version+1
+           WHERE config_key='security.page_watermark' AND version=1""")
+    sql(f"UPDATE org_employee SET phone_status=FALSE WHERE id={w}")
+    assert staff('page-watermark') == dict(enabled=True, size='LARGE', name=person['name'], phone=person['phone'])
+    sql(f"UPDATE org_employee SET phone_status=TRUE WHERE id={w}")
+    assert staff('page-watermark')['phone'] is None
+    print('PASS: configured initial password, first-login restrictions and current employee watermark')
     assert staff(f'employees?departmentId={a}')['total'] == 0
     entry, = staff(f'employees?departmentId={b}')['items']
     assert entry['primaryDepartment'] is None and entry['managerName'] is None
@@ -153,61 +161,17 @@ def verify(url, password):
     assert 'bank' not in json.dumps(admin(wp))
     print('PASS: independent bank writes, masking and generated balance')
 
-    y = create('邀请', email='invited@example.com', **active,
-               account=dict(loginMethod='EMAIL', sendInvitation=True))['id']
+    y = create('邮箱用户', email='staff@example.com', **active,
+               account=dict(loginName='staff', loginMethod='EMAIL'))['id']
     yp = f'employees/{y}'
-    invite = yp + '/activation-invitations'
-    token = Gateway.messages[-1]['activationToken']
-    assert Gateway.messages[-1]['destination'] == 'invited@example.com'
-    new_password = secrets.token_urlsafe(20)
-
-    def activate(value, expected):
-        return public('activate', dict(activationToken=value, password=new_password), expected)
-
-    admin(invite, 'POST', dict(channel='EMAIL'), 429)
-    admin(yp + '/account', 'PUT', dict(loginName='invited', status='ACTIVE', password=new_password), 409)
+    admin(yp + '/activation-invitations', 'POST', dict(channel='EMAIL'), 404)
+    public('activate', {}, 401)
+    admin(yp + '/account', 'PUT', dict(loginName='staff', status='ACTIVE', password=pwd), 409)
     batch('account-status', [y], status='FROZEN', reason='测试')
     batch('account-status', [y], status='ACTIVE')
     assert admin(yp)['account']['status'] == 'PENDING'
-    activate(token, 400)
-    def resend(expected=200):
-        sql('UPDATE iam_activation_invitation SET created_at=UTC_TIMESTAMP(6)-INTERVAL 61 SECOND')
-        result = admin(invite, 'POST', dict(channel='EMAIL'), expected)
-        assert result['sent'] == (expected == 200) and result['destination'] == 'i***@example.com'
-        assert 'activationToken' not in result
-        return Gateway.messages[-1]['activationToken']
-
-    Gateway.fail = True
-    failed = resend(202)
-    activate(failed, 400)
-    Gateway.fail = False
-    sql('UPDATE iam_activation_invitation SET next_attempt_at=UTC_TIMESTAMP(6) WHERE next_attempt_at IS NOT NULL')
-    for _ in range(100):
-        if sql('SELECT COUNT(*) FROM iam_activation_invitation WHERE attempts=2 AND sent_at IS NOT NULL') == '1':
-            break
-        time.sleep(.2)
-    else:
-        raise AssertionError('invitation was not retried')
-    assert Gateway.messages[-1]['activationToken'] != failed
-    expired = resend()
-    sql('UPDATE iam_activation_invitation SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND')
-    activate(expired, 400)
-    previous = resend()
-    latest = resend()
-    activate(previous, 400)
-    request(url + '/auth/activate', 'POST', dict(activationToken=latest, password=new_password), expected=403)
-
-    def compete(_):
-        try:
-            activate(latest, 204)
-            return 204
-        except AssertionError as ex:
-            return ex.args[0][2]
-
-    with ThreadPoolExecutor(2) as pool:
-        assert sorted(pool.map(compete, range(2))) == [204, 400]
-    activate(latest, 400)
-    user = auth('invited@example.com', new_password, 'EMAIL')
+    new_password = first_login(url, 'staff', next_default)
+    user = auth('staff@example.com', new_password, 'EMAIL')
     assert me(user)['employeeId'] == y
     summary = admin('employees/activation-summary')
     assert summary['activatedCount'] == 3 and summary['totalEmployees'] == 3 + summary['unactivatedCount']
@@ -222,34 +186,21 @@ def verify(url, password):
     assert sql(f'SELECT resignation_reason FROM org_employee WHERE id={w}') == '离职'
     me(user, 401)
     auth('13800000000', pwd, 'PHONE', 401)
-    # 变更接收地址时，先前发出的令牌即刻作废。仅开通 PHONE 的号码可用于手机号登录。
-    candidate = create('待激活', email='first@example.com', **active,
-                       account=dict(sendInvitation=True, loginMethod='EMAIL'))
-    old = Gateway.messages[-1]['activationToken']
+    candidate = create('待激活', email='first@example.com', **active, account=dict(loginMethod='EMAIL'))
+    old_session = auth('first@example.com', next_default, 'EMAIL')
     cp = 'employees/' + str(candidate['id'])
     admin(cp, 'PUT', dict(employeeNo=candidate['employeeNo'], name=candidate['name'], email='second@example.com'))
-    activate(old, 400)
-    admin(cp, 'PUT', dict(employeeNo=candidate['employeeNo'], name=candidate['name'], phone='13800138000',
-                          email='second@example.com'))
-    admin(cp + '/activation-invitations', 'POST', dict(channel='SMS'), 503)
-    admin('employees', 'POST', dict(name='未配置短信', phone='13800138001', **active,
-                                    account=dict(loginMethod='PHONE', sendInvitation=True)), 503)
-    assert admin('employees?phone=13800138001')['total'] == 0
+    me(old_session, 401)
+    auth('first@example.com', next_default, 'EMAIL', 401)
+    me(auth('second@example.com', next_default, 'EMAIL'), 403)
     promoted = create('无部门超管', employmentStatus='ACTIVE', roleGrants=[dict(roleId=1, scopeType='COMPANY')],
-                      account=dict(loginName='backup', password=pwd))
+                      account=dict(loginName='backup'))
     assert not admin('employees/' + str(promoted['id']))['departments']
-    assert me(auth('backup', first_login(url, 'backup', pwd)))['isSuperAdmin']
-    print('PASS: changed recipient, unavailable SMS gateway, atomic departmentless admin creation')
-    print('PASS: retry, expiration, rotation, single-use activation, CSRF, statistics, freeze and resignation')
+    assert me(auth('backup', first_login(url, 'backup', next_default)))['isSuperAdmin']
+    print('PASS: email change, first login, statistics, freeze, resignation and departmentless admin creation')
 
 
 if __name__ == '__main__':
-    with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway:
-        Thread(target=gateway.serve_forever, daemon=True).start()
-        ENV['CRM_ACTIVATION_EMAIL_URL'] = f'http://127.0.0.1:{gateway.server_port}/'
-        ENV.pop('CRM_ACTIVATION_EMAIL_KEY', None)
-        ENV.pop('CRM_ACTIVATION_SMS_URL', None)
-        password = secrets.token_urlsafe(24)
-        with test_database(), tempfile.TemporaryDirectory() as directory, server(Path(directory), password) as url:
-            verify(url, password)
-        gateway.shutdown()
+    password = secrets.token_urlsafe(24)
+    with test_database(None), tempfile.TemporaryDirectory() as directory, server(Path(directory), password) as url:
+        verify(url, password)

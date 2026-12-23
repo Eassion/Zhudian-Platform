@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 USER = os.getenv('CRM_DB_USER', 'root')
 MYSQL = ['mysql', '-h', '127.0.0.1', '-P', '3306', '-u', USER, '-BN']
 DB = 'crm_admin_test_' + secrets.token_hex(8)
+DEFAULT_PASSWORD = secrets.token_urlsafe(24)
 ENV = dict(os.environ, MYSQL_PWD=os.getenv('CRM_DB_PASSWORD', ''))
 
 
@@ -46,6 +47,10 @@ def first_login(url, username, initial):
     assert result['activationRequired']
     headers['Authorization'] = 'Bearer ' + result['accessToken']
     request(url + '/auth/me', headers=headers, expected=403)
+    request(url + '/org/page-watermark', headers=headers, expected=403)
+    request(url + '/auth/first-login', 'POST', dict(password=initial), headers, client, 400)
+    csrf = request(url + '/auth/csrf', client=client)
+    headers[csrf['headerName']] = csrf['token']
     password = secrets.token_urlsafe(24)
     request(url + '/auth/first-login', 'POST', dict(password=password), headers, client, 204)
     request(url + '/auth/me', headers=headers, expected=401)
@@ -117,9 +122,9 @@ def verify(url, password):
     path = f'employees/{emp}'
     admin(path + '/departments', 'PUT', {}, 409)
     account = dict(loginName='staff', status='ACTIVE')
-    staff_password = secrets.token_urlsafe(20)
-    admin(path + '/account', 'PUT', dict(account, password=staff_password))
-    staff_password = first_login(url, 'staff', staff_password)
+    admin(path + '/account', 'PUT', dict(account, password=secrets.token_urlsafe(20)), 400)
+    admin(path + '/account', 'PUT', account)
+    staff_password = first_login(url, 'staff', DEFAULT_PASSWORD)
     staff = login(url, 'staff', staff_password)
     staff('employees', expected=403)
     scoped = admin('roles', 'POST', dict(code='STAFF', name='Staff', permissionCodes=['org.employee.read']), 201)
@@ -172,11 +177,12 @@ def run(home):
 
 
 @contextmanager
-def test_database():
+def test_database(default_password=DEFAULT_PASSWORD):
     subprocess.run(MYSQL + ['-e', 'CREATE DATABASE ' + DB], env=ENV, check=True)
     try:
         with (ROOT / 'organization-schema.sql').open() as schema:
-            subprocess.run(MYSQL + [DB], env=ENV, stdin=schema, check=True)
+            init = [f"--init-command=SET @crm_default_password='{default_password}'"] if default_password else []
+            subprocess.run(MYSQL + init + [DB], env=ENV, stdin=schema, check=True)
         yield
     finally:
         subprocess.run(MYSQL + ['-e', 'DROP DATABASE ' + DB], env=ENV, check=True)

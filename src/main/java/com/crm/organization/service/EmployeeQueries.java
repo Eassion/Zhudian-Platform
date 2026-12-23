@@ -8,6 +8,7 @@ import com.crm.organization.model.DepartmentScope;
 import com.crm.organization.repository.EmployeeRepository;
 import com.crm.organization.repository.RoleRepository;
 import com.crm.organization.vo.EmployeeDetail;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +44,21 @@ public class EmployeeQueries {
              AND EXISTS (SELECT 1 FROM org_employee_department v
                          WHERE v.employee_id=e.id AND v.department_id IN (:visible))
             """;
+
+    public record PageWatermark(boolean enabled, String size, String name, String phone) {}
+
+    public PageWatermark pageWatermark(String login) {
+        return jdbc.sql("""
+                SELECT c.config_value->>'$.enabled' = 'true' AS enabled, c.config_value->>'$.size' AS size,
+                       e.name, IF(e.phone_status, NULL, e.phone) AS phone
+                FROM sys_config c CROSS JOIN org_employee e
+                WHERE c.config_key='security.page_watermark' AND e.id=?
+                  AND JSON_TYPE(c.config_value->'$.enabled')='BOOLEAN'
+                  AND JSON_TYPE(c.config_value->'$.size')='STRING'
+                """).param(access.employeeId(login)).query(PageWatermark.class).optional()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "页面水印配置缺失或无效"));
+    }
 
     public Page<Map<String, Object>> search(String login, Search q) {
         long actor = access.employeeId(login);

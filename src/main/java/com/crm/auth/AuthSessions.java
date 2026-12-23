@@ -25,7 +25,7 @@ public class AuthSessions {
     private static final Duration SESSION_LIFETIME = Duration.ofDays(7);
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    // 有初始密码的待激活账号只能取得改密权限。邀请开户没有密码，不能登录。
+    // 有初始密码的待激活账号只能取得改密权限。
     private static final String LOGIN_CONDITION = """
             e.employment_status = 'ACTIVE' AND a.password_hash IS NOT NULL
             AND ((a.status = 'ACTIVE' AND a.activated) OR (a.status = 'PENDING' AND NOT a.activated))

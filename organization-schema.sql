@@ -42,26 +42,6 @@ CREATE TABLE org_employee_sequence (
 
 INSERT INTO org_employee_sequence VALUES ('ZD', 1);
 
--- 同一记录同时作为投递任务。仅在投递时生成随机凭证，库中只保存摘要。
-CREATE TABLE iam_activation_invitation (
-    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    account_id BIGINT NOT NULL,
-    channel VARCHAR(8) NOT NULL,
-    destination_hash BINARY(32) NOT NULL,
-    token_hash BINARY(32) UNIQUE,
-    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-    expires_at DATETIME(6),
-    used_at DATETIME(6),
-    revoked_at DATETIME(6),
-    sent_at DATETIME(6),
-    attempts INT NOT NULL DEFAULT 0,
-    next_attempt_at DATETIME(6),
-    KEY idx_invitation_account (account_id, channel, created_at),
-    KEY idx_invitation_delivery (next_attempt_at),
-    FOREIGN KEY (account_id) REFERENCES iam_account (id),
-    CHECK (channel IN ('EMAIL', 'SMS'))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
-
 CREATE TABLE iam_session (
     id          BIGINT      NOT NULL AUTO_INCREMENT,
     account_id  BIGINT      NOT NULL,
@@ -131,6 +111,43 @@ CREATE TABLE org_employee (
     CHECK (is_outer IN (FALSE, TRUE)),
     CHECK (employment_status IN ('PENDING', 'ACTIVE', 'LEFT'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE sys_config (
+    id            BIGINT       NOT NULL AUTO_INCREMENT,
+    category      VARCHAR(64)  NOT NULL COMMENT '参数分组',
+    config_name   VARCHAR(128) NOT NULL COMMENT '参数名称',
+    config_key    VARCHAR(128) NOT NULL COMMENT '参数唯一标识',
+    config_value  JSON         NOT NULL COMMENT '参数值',
+    config_type   VARCHAR(16)  NOT NULL DEFAULT 'SYSTEM' COMMENT '参数类型',
+    visible       BOOLEAN      NOT NULL DEFAULT FALSE COMMENT '是否允许前端按键读取',
+    description   VARCHAR(500) COMMENT '参数说明',
+    version       BIGINT       NOT NULL DEFAULT 1 COMMENT '版本号',
+    created_by    BIGINT       COMMENT '创建人',
+    created_at    DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_by    BIGINT       COMMENT '最后修改人',
+    updated_at    DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_sys_config_key (config_key),
+    KEY idx_sys_config_category (category),
+    FOREIGN KEY (created_by) REFERENCES org_employee (id),
+    FOREIGN KEY (updated_by) REFERENCES org_employee (id),
+    CHECK (TRIM(category) <> ''),
+    CHECK (TRIM(config_name) <> ''),
+    CHECK (TRIM(config_key) <> ''),
+    CHECK (config_type IN ('SYSTEM', 'CUSTOM')),
+    CHECK (visible IN (FALSE, TRUE)),
+    CHECK (config_key <> 'security.default_password' OR visible = FALSE),
+    CHECK (version >= 1)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin COMMENT='系统参数配置表';
+
+-- 可在导入前通过同一连接设置 @crm_default_password。未设置时保留 JSON null，禁止直接开户。
+INSERT INTO sys_config (category, config_name, config_key, config_value, config_type, visible, description)
+VALUES
+    ('security', '页面水印设置', 'security.page_watermark', '{"enabled":false,"size":"SMALL"}',
+     'SYSTEM', FALSE, '控制工作台页面水印的显示状态和尺寸'),
+    ('security', '新员工默认密码', 'security.default_password', COALESCE(JSON_QUOTE(@crm_default_password), 'null'),
+     'SYSTEM', FALSE, '直接开通员工账号时使用的初始密码，首次登录必须修改');
+SET @crm_default_password = NULL;
 
 -- 财务资料按员工一对一保存，普通员工查询无需读取银行信息。
 CREATE TABLE org_employee_finance (
@@ -328,8 +345,25 @@ CREATE TABLE iam_employee_role (
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
--- 自引用校验使用触发器，以便在插入时检查 MySQL 分配的自增 ID。
 DELIMITER //
+
+CREATE TRIGGER sys_config_protect_delete
+BEFORE DELETE ON sys_config FOR EACH ROW
+BEGIN
+    IF OLD.config_type = 'SYSTEM' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cannot delete a system parameter';
+    END IF;
+END//
+
+CREATE TRIGGER sys_config_protect_update
+BEFORE UPDATE ON sys_config FOR EACH ROW
+BEGIN
+    IF OLD.config_type = 'SYSTEM' AND (NEW.config_type <> OLD.config_type OR NEW.config_key <> OLD.config_key) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cannot change a system parameter key or type';
+    END IF;
+END//
+
+-- 自引用校验使用触发器，以便在插入时检查 MySQL 分配的自增 ID。
 
 CREATE TRIGGER org_department_prevent_self_parent_insert
 AFTER INSERT ON org_department FOR EACH ROW

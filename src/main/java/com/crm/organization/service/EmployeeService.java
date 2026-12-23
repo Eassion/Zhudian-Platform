@@ -187,10 +187,6 @@ public class EmployeeService {
     private void deactivate(long actor, long id) {
         people.clearInvalidManagers(id, actor);
         sessions.revokeEmployee(id);
-        jdbc.sql("""
-                UPDATE iam_activation_invitation SET revoked_at=UTC_TIMESTAMP(6), next_attempt_at=NULL
-                WHERE account_id=(SELECT account_id FROM org_employee WHERE id=?) AND revoked_at IS NULL AND used_at IS NULL
-                """).param(id).update();
     }
 
     private String nextNumber() {

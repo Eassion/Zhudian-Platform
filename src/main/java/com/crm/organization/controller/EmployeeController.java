@@ -3,7 +3,6 @@ package com.crm.organization.controller;
 import com.crm.common.web.Page;
 import com.crm.organization.model.EmployeeModels.Account;
 import com.crm.organization.model.EmployeeModels.FeishuAccount;
-import com.crm.organization.service.ActivationService;
 import com.crm.organization.service.EmployeeAccounts;
 import com.crm.organization.service.EmployeeCommands;
 import com.crm.organization.service.EmployeeQueries;
@@ -36,15 +35,18 @@ class EmployeeController {
     private final EmployeeQueries queries;
     private final EmployeeCommands commands;
     private final EmployeeAccounts accounts;
-    private final ActivationService invitations;
 
     EmployeeController(EmployeeService employees, EmployeeQueries queries, EmployeeCommands commands,
-                       EmployeeAccounts accounts, ActivationService invitations) {
+                       EmployeeAccounts accounts) {
         this.employees = employees;
         this.queries = queries;
         this.commands = commands;
         this.accounts = accounts;
-        this.invitations = invitations;
+    }
+
+    @GetMapping("/page-watermark")
+    ResponseEntity<EmployeeQueries.PageWatermark> pageWatermark(Principal actor) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(queries.pageWatermark(actor.getName()));
     }
 
     @GetMapping("/employees")
@@ -55,13 +57,6 @@ class EmployeeController {
     @GetMapping("/employees/activation-summary")
     EmployeeQueries.Summary summary(Principal actor) {
         return queries.summary(actor.getName());
-    }
-
-    @PostMapping("/employees/{id}/activation-invitations")
-    ResponseEntity<ActivationService.Result> invite(Principal actor, @PathVariable @Positive long id,
-                                                     @Valid @RequestBody Invitation input) {
-        var result = invitations.invite(actor.getName(), id, input.channel());
-        return ResponseEntity.status(result.sent() ? 200 : 202).body(result);
     }
 
     @PutMapping("/employees/batch/roles")

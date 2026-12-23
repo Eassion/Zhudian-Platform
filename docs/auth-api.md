@@ -38,7 +38,7 @@ sequenceDiagram
 
 直接开通员工账号时，服务端从 `sys_config` 读取 `security.default_password`，按账号保存密码哈希。账号为 `PENDING` 且未激活。员工在职且密码正确时可取得受限会话，登录及刷新均返回 `activationRequired=true`。该会话无法读取 `/api/auth/me` 或访问组织接口。已经激活的历史账号和系统初始化管理员按原流程登录。
 
-工作台自动弹窗。提交 `POST /api/auth/first-login`，携带当前 Bearer、CSRF 请求头及对应 Cookie，请求体为 `{"password":"<新密码>"}`。新密码不能与初始密码相同，至少 12 个字符，最多 72 个 UTF-8 字节。账号由受限会话确定。成功返回 204，写入激活时间、更新密码并撤销全部旧会话。用户使用新密码重新登录。飞书 OpenID 绑定暂不调用接口。
+工作台自动弹窗。提交 `POST /api/auth/first-login`，携带当前 Bearer、CSRF 请求头及对应 Cookie，请求体为 `{"password":"<新密码>"}`。新密码不能与初始密码相同，至少 6 个字符，最多 72 个 UTF-8 字节。账号由受限会话确定。成功返回 204，写入激活时间、更新密码并撤销全部旧会话。用户使用新密码重新登录。飞书 OpenID 绑定暂不调用接口。
 
 ### 获取防伪令牌
 

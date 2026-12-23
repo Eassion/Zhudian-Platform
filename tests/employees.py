@@ -42,7 +42,7 @@ def verify(url, password):
     role = admin('roles', 'POST', dict(code='VIEW', name='查看', permissionCodes=[
         'org.employee.read', 'org.account.manage']), 201)['role']['id']
     grant = dict(roleId=role, departmentId=b, scopeType='DEPARTMENT')
-    pwd = secrets.token_urlsafe(22)
+    pwd = secrets.token_hex(3)
     active = dict(primaryDepartmentId=a, employmentStatus='ACTIVE')
     create('预留', employeeNo='ZD000001')
     person = dict(name='测试员工', additionalDepartmentIds=[b], phoneHidden=True, employeeType='EXTERNAL',
@@ -73,6 +73,9 @@ def verify(url, password):
     wp = f'employees/{w}'
     assert not admin(wp)['account']['activated']
     pwd = first_login(url, 'worker', pwd)
+    admin(wp + '/account', 'PUT', dict(account, password='short'), 400)
+    pwd = secrets.token_hex(3)
+    admin(wp + '/account', 'PUT', dict(account, password=pwd))
     assert admin(wp)['account']['activated'] and admin(wp)['employee']['managerName'] == '系统管理员'
     assert admin('employees?keyword=13800000000')['total'] == admin('employees?phone=1380000')['total'] == 0
     assert admin('employees?keyword=user%40example.com&employeeType=EXTERNAL&activated=true')['total'] == 1

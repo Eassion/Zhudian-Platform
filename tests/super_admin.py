@@ -48,10 +48,11 @@ def first_login(url, username, initial):
     headers['Authorization'] = 'Bearer ' + result['accessToken']
     request(url + '/auth/me', headers=headers, expected=403)
     request(url + '/org/page-watermark', headers=headers, expected=403)
-    request(url + '/auth/first-login', 'POST', dict(password=initial), headers, client, 400)
-    csrf = request(url + '/auth/csrf', client=client)
-    headers[csrf['headerName']] = csrf['token']
-    password = secrets.token_urlsafe(24)
+    for invalid in (initial, 'short', '🙂' * 5, '密' * 25):
+        request(url + '/auth/first-login', 'POST', dict(password=invalid), headers, client, 400)
+        csrf = request(url + '/auth/csrf', client=client)
+        headers[csrf['headerName']] = csrf['token']
+    password = secrets.token_urlsafe(4)
     request(url + '/auth/first-login', 'POST', dict(password=password), headers, client, 204)
     request(url + '/auth/me', headers=headers, expected=401)
     return password

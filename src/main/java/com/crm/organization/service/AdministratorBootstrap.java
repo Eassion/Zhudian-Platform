@@ -62,7 +62,7 @@ class AdministratorBootstrap implements ApplicationRunner {
         String configured = environment.getProperty("CRM_INITIAL_ADMIN_PASSWORD");
         String password = configured == null ? generatePassword() : configured;
         if (!PasswordPolicy.isValid(password)) {
-            throw new IllegalStateException("CRM_INITIAL_ADMIN_PASSWORD 至少需要 12 个字符，UTF-8 编码不超过 72 字节");
+            throw new IllegalStateException("CRM_INITIAL_ADMIN_PASSWORD " + PasswordPolicy.REQUIREMENTS);
         }
         long accountId = accounts.insert("admin", encoder.encode(password), AccountStatus.ACTIVE);
         jdbc.sql("""

@@ -127,7 +127,7 @@ public class EmployeeAccounts {
             password = defaultPassword();
         } else if (password != null) {
             if (!old.activated) throw ApiErrors.conflict("待激活账号须由本人激活");
-            if (!PasswordPolicy.isValid(password)) throw ApiErrors.badRequest("密码需至少 12 个字符，最多 72 字节");
+            if (!PasswordPolicy.isValid(password)) throw ApiErrors.badRequest(PasswordPolicy.REQUIREMENTS);
         }
         AccountStatus status = input.status() != null ? input.status()
                 : old != null ? old.status : AccountStatus.PENDING;

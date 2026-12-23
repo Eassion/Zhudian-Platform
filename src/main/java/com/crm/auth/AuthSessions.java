@@ -56,7 +56,7 @@ public class AuthSessions {
                         + lookup + " FOR UPDATE")
                 .param(identifier).query((row, index) -> new Credentials(row.getLong("id"),
                         row.getString("login_name"), row.getString("password_hash"), !row.getBoolean("activated"))).optional();
-        if (password.getBytes(StandardCharsets.UTF_8).length > 72
+        if (password.getBytes(StandardCharsets.UTF_8).length > PasswordPolicy.MAX_BYTES
                 || !passwords.matches(password, account.map(Credentials::passwordHash).orElse(dummyHash))
                 || account.isEmpty()) {
             return Optional.empty();
@@ -122,7 +122,7 @@ public class AuthSessions {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void finishFirstLogin(long accountId, String password) {
-        if (!PasswordPolicy.isValid(password)) throw ApiErrors.badRequest("密码需至少 12 个字符，最多 72 字节");
+        if (!PasswordPolicy.isValid(password)) throw ApiErrors.badRequest(PasswordPolicy.REQUIREMENTS);
         String initial = jdbc.sql("""
                 SELECT a.password_hash FROM iam_account a JOIN org_employee e ON e.account_id=a.id
                 WHERE a.id=? AND a.status='PENDING' AND NOT a.activated AND e.employment_status='ACTIVE'

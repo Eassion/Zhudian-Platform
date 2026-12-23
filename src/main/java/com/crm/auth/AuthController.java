@@ -1,5 +1,6 @@
 package com.crm.auth;
 
+import com.crm.common.security.PasswordPolicy;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -90,8 +91,8 @@ class AuthController {
 
     record Login(@Pattern(regexp = "ACCOUNT|EMAIL|PHONE") String loginType,
                  @NotBlank @Size(max = 254) String username,
-                 @NotBlank @Size(max = 72) String password,
+                 @NotBlank @Size(max = PasswordPolicy.MAX_BYTES) String password,
                  @Size(max = 255) String clientId) {}
-    record FirstLogin(@NotBlank @Size(min = 12, max = 72) String password) {}
+    record FirstLogin(@NotBlank @Size(min = PasswordPolicy.MIN_LENGTH, max = PasswordPolicy.MAX_BYTES) String password) {}
     record Access(String sessionId, String username, String accessToken, boolean activationRequired) {}
 }

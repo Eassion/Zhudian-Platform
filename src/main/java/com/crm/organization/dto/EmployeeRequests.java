@@ -1,5 +1,6 @@
 package com.crm.organization.dto;
 
+import com.crm.common.security.PasswordPolicy;
 import com.crm.organization.dto.RoleRequests.GrantInput;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -80,7 +81,7 @@ public final class EmployeeRequests {
     public record EmployeeDepartments(
             @Positive Long primaryDepartmentId, Set<@NotNull @Positive Long> additionalDepartmentIds) {}
 
-    public record Provision(@Size(max = 128) String loginName, @Size(max = 72) String password,
+    public record Provision(@Size(max = 128) String loginName, @Size(max = PasswordPolicy.MAX_BYTES) String password,
                             AccountStatus status, LoginMethod loginMethod) {
         // 避免旧客户端发送已废弃的开户选项时被静默转为默认密码开户。
         @JsonAnySetter
@@ -90,7 +91,7 @@ public final class EmployeeRequests {
     }
 
     public record AccountInput(@NotBlank @Size(max = 128) String loginName,
-                               @Size(min = 12, max = 72) String password,
+                               @Size(min = PasswordPolicy.MIN_LENGTH, max = PasswordPolicy.MAX_BYTES) String password,
                                @NotNull AccountStatus status, LoginMethod loginMethod) {}
 
     public record FeishuAccountInput(@NotBlank @Size(max = 128) String tenantKey,

@@ -30,7 +30,7 @@
 | `loginMethod` | 可选，ACCOUNT、EMAIL 或 PHONE，修改时未传保留原方式 |
 | `loginName` | 必填字符串，非空白，最多 128 个字符，去首尾空白后全局唯一 |
 | `status` | 必填。`PENDING` 待激活、`ACTIVE` 启用、`FROZEN` 冻结、`DISABLED` 停用 |
-| `password` | 首次开通禁止指定。已激活账号更新时省略或传 null 表示保留。提供时须非空白，至少 12 个字符，UTF-8 不超过 72 字节 |
+| `password` | 首次开通禁止指定。已激活账号更新时省略或传 null 表示保留。提供时须非空白，至少 6 个字符，UTF-8 不超过 72 字节 |
 
 开通示例
 

@@ -205,5 +205,5 @@ def verify(url, password):
 
 if __name__ == '__main__':
     password = secrets.token_urlsafe(24)
-    with test_database(None), tempfile.TemporaryDirectory() as directory, server(Path(directory), password) as url:
+    with test_database(), tempfile.TemporaryDirectory() as directory, server(Path(directory), password) as url:
         verify(url, password)

@@ -406,7 +406,7 @@
 
 ### 数据存储
 
-开发环境使用 [organization-schema.sql](../organization-schema.sql) 初始化空库。各表字段、类型和约束统一见[数据库表设计](database-design.md)。
+开发环境启动时由 Flyway 执行[迁移脚本](../src/main/resources/db/migration)初始化空库。各表字段、类型和约束统一见[数据库表设计](database-design.md)。
 
 - `org_employee` 保存档案、联系方式、在职状态及离职时间和原因。`org_employee_sequence` 负责工号取号。
 - `iam_account` 保存登录身份和账号状态。`login_method` 表示开户配置，`login_type` 记录最近一次成功登录方式。

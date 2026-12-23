@@ -22,12 +22,15 @@ src/main/
 │       ├── model/             部门、员工、角色等数据模型
 │       └── vo/                部门树、员工详情和角色详情响应
 └── resources/
+    ├── db/migration/          Flyway 版本化 SQL
     └── application.yml        应用配置
 ```
 
 ## 启动
 
-先在空的 MySQL 数据库执行 [organization-schema.sql](organization-schema.sql)，再配置连接并启动后端。脚本创建表、视图、触发器、11 个权限点和内置角色 `ORG_ADMIN`。开发阶段只维护这一份建表脚本，结构变更后使用空库重新初始化。另见[数据库表设计](docs/database-design.md)。
+先创建空的 MySQL 数据库，配置连接并启动后端。Flyway 自动执行 [迁移脚本](src/main/resources/db/migration)，创建表、视图、触发器、11 个权限点和内置角色 `ORG_ADMIN`。迁移账号需要相应 DDL 和数据读写权限。已有数据且未接入 Flyway 的库，请先按[首次接管说明](ops/README.md#首次接管已有数据库)处理。另见[数据库表设计](docs/database-design.md)。
+
+已发布的脚本保持不变。后续变更从 `V3__描述.sql` 开始递增，与对应代码一起提交。启动时 Flyway 校验历史记录并执行待处理的迁移。可用 `SELECT version, type, success FROM flyway_schema_history ORDER BY installed_rank;` 核对结果。
 
 ```sh
 export CRM_DB_URL='jdbc:mysql://127.0.0.1:3306/crm?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true'
@@ -40,7 +43,7 @@ export CRM_DB_PASSWORD='<数据库密码>'
 
 ### 新员工默认密码
 
-直接开户前，在导入脚本的同一 MySQL 连接中把 `@crm_default_password` 设为部署环境的密码字符串，或在导入后用下列参数化 SQL 设置。第一个参数绑定密码，第二个参数绑定当前版本（初始为 1）。更新应影响一行，若为零行则重新确认版本。
+首次迁移后、直接开户前，用下列参数化 SQL 设置默认密码。第一个参数绑定密码，第二个参数绑定当前版本（初始为 1）。更新应影响一行，若为零行则重新确认版本。
 
 ```sql
 UPDATE sys_config
@@ -66,7 +69,7 @@ WHERE config_key = 'security.default_password' AND version = ?;
 
 只有超管能授予或撤销内置角色、维护超管的员工资料和任职、绑定其飞书账号。给在职员工授予超管后，可用 `{"primaryDepartmentId":null,"additionalDepartmentIds":[]}` 清空任职。撤销在职超管前须先安排有效主部门。冻结、停用、离职或撤权若会导致没有可登录的超管，接口返回 409。
 
-运行 `./mvnw verify` 后可用 `python3 -B tests/super_admin.py` 验证超管权限，用 `python3 -B tests/employees.py` 验证员工管理及首次改密，用 `python3 -B tests/departments.py` 验证部门管理、事务回滚和跨实例确认。测试在本机 MySQL 3306 创建并清理独立临时库，使用 `CRM_DB_USER` 和 `CRM_DB_PASSWORD`，需要建库权限。
+运行 `./mvnw verify` 后可用 `python3 -B tests/super_admin.py` 验证旧库升级和超管权限，用 `python3 -B tests/employees.py` 验证员工管理及首次改密，用 `python3 -B tests/departments.py` 验证部门管理、事务回滚和跨实例确认。测试在本机 MySQL 3306 创建并清理独立临时库，使用 `CRM_DB_USER` 和 `CRM_DB_PASSWORD`，需要建库权限。
 
 ## 登录与续期
 

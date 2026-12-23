@@ -70,10 +70,12 @@ def login(url, username, password, expected=200):
 
 
 @contextmanager
-def server(home, password=None):
+def server(home, password=None, *, baseline=False):
     env = dict(ENV, CRM_DB_USER=USER, CRM_SERVER_ADDRESS='127.0.0.1', CRM_SERVER_PORT='0',
                CRM_DB_URL=f'jdbc:mysql://127.0.0.1:3306/{DB}?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true')
     env.pop('CRM_INITIAL_ADMIN_PASSWORD', None)
+    if baseline:
+        env.update(SPRING_FLYWAY_BASELINE_ON_MIGRATE='true', SPRING_FLYWAY_BASELINE_VERSION='1')
     if password is not None:
         env['CRM_INITIAL_ADMIN_PASSWORD'] = password
     jar, = (ROOT / 'target').glob('crm-backend-*.jar')
@@ -151,12 +153,19 @@ def verify(url, password):
     return path, staff_password
 
 
+def configure_default_password():
+    sql(f"""UPDATE sys_config SET config_value=JSON_QUOTE('{DEFAULT_PASSWORD}'), version=version+1
+            WHERE config_key='security.default_password'""")
+
+
 def run(home):
     with server(home) as url:
         file, = (home / '.crm').glob('initial-admin-*.txt')
         assert file.stat().st_mode & 0o777 == 0o600
         password = file.read_text().strip()
         assert sql("SELECT COUNT(*) FROM iam_account WHERE password_hash LIKE '{bcrypt}%'") == '1'
+        assert sql("SELECT COUNT(*) FROM flyway_schema_history WHERE success AND type='SQL' AND version IN ('1','2')") == '2'
+        configure_default_password()
         path, staff_password = verify(url, password)
     other_password = secrets.token_urlsafe(20)
     with server(home, other_password) as first, server(home, other_password) as second:
@@ -178,17 +187,34 @@ def run(home):
 
 
 @contextmanager
-def test_database(default_password=DEFAULT_PASSWORD):
+def test_database():
     subprocess.run(MYSQL + ['-e', 'CREATE DATABASE ' + DB], env=ENV, check=True)
     try:
-        with (ROOT / 'organization-schema.sql').open() as schema:
-            init = [f"--init-command=SET @crm_default_password='{default_password}'"] if default_password else []
-            subprocess.run(MYSQL + init + [DB], env=ENV, stdin=schema, check=True)
         yield
     finally:
         subprocess.run(MYSQL + ['-e', 'DROP DATABASE ' + DB], env=ENV, check=True)
 
 
+def verify_upgrade(home):
+    with (ROOT / 'src/main/resources/db/migration/V1__init_organization.sql').open() as schema:
+        subprocess.run(MYSQL + [DB], env=ENV, stdin=schema, check=True)
+    sql("""INSERT INTO iam_account (login_name,password_hash,status,updated_at)
+           VALUES ('admin','legacy-hash','ACTIVE','2025-01-01');
+           INSERT INTO org_employee (account_id,employee_no,name,employment_status)
+           VALUES (1,'ZD000042','Admin','ACTIVE');
+           INSERT INTO iam_employee_role (employee_id,role_id,scope_type) VALUES (1,1,'COMPANY')""")
+    with server(home, baseline=True):
+        assert sql("SELECT type FROM flyway_schema_history WHERE version='1' AND success") == 'BASELINE'
+        assert sql("SELECT COUNT(*) FROM iam_account WHERE id=1 AND activated AND password_hash='legacy-hash' "
+                   "AND updated_at='2025-01-01' AND activated_at=updated_at") == '1'
+        assert sql("SELECT next_value FROM org_employee_sequence WHERE prefix='ZD'") == '43'
+        assert sql("SELECT COUNT(*) FROM iam_employee_role WHERE employee_id=1 AND role_id=1") == '1'
+        assert sql("SELECT COUNT(*) FROM iam_permission") == '11'
+        print('PASS: Flyway upgrade preserves credentials, timestamps, grants and employee numbers')
+
+
 if __name__ == '__main__':
     with test_database(), tempfile.TemporaryDirectory() as directory:
         run(Path(directory))
+    with test_database(), tempfile.TemporaryDirectory() as directory:
+        verify_upgrade(Path(directory))

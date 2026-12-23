@@ -45,7 +45,7 @@ printf '%s\n' "$sha" > "$stage/REVISION"
 chmod 0644 "$stage/crm.jar"
 mv -f "$stage/crm.jar" crm.jar
 if restart_app && healthy "$digest" && mv -f "$stage/REVISION" REVISION; then
-    sha256sum crm.jar organization-schema.sql web/index.html > "$stage/SHA256SUMS"
+    sha256sum crm.jar web/index.html > "$stage/SHA256SUMS"
     mv -f "$stage/SHA256SUMS" SHA256SUMS
     echo "Healthy release: $sha"
 else

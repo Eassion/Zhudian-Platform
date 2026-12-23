@@ -16,31 +16,15 @@ CREATE TABLE iam_account (
     is_freeze   BOOLEAN GENERATED ALWAYS AS (status = 'FROZEN') VIRTUAL,
     active      BOOLEAN GENERATED ALWAYS AS (status = 'ACTIVE') VIRTUAL,
     login_type  VARCHAR(16)  COMMENT '最近一次成功登录方式',
-    login_method VARCHAR(16) NOT NULL DEFAULT 'ACCOUNT',
-    login_phone VARCHAR(16),
-    activated_at DATETIME(6),
-    activated BOOLEAN GENERATED ALWAYS AS (activated_at IS NOT NULL) VIRTUAL,
-    last_login_at DATETIME(6),
-    frozen_at DATETIME(6),
-    frozen_reason VARCHAR(500),
     client_id   VARCHAR(255) COMMENT '最近一次成功登录的终端 ID',
     created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (id),
     UNIQUE KEY uq_iam_account_login_name (login_name),
     CHECK (TRIM(login_name) <> ''),
-    UNIQUE KEY uq_login_phone (login_phone),
-    CHECK (login_method IN ('ACCOUNT', 'EMAIL', 'PHONE')),
-    CHECK (login_type IN ('ACCOUNT', 'EMAIL', 'PHONE')),
+    CHECK (login_type IN ('ACCOUNT', 'EMAIL')),
     CHECK (status IN ('PENDING', 'ACTIVE', 'FROZEN', 'DISABLED'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
-
-CREATE TABLE org_employee_sequence (
-    prefix VARCHAR(16) PRIMARY KEY,
-    next_value BIGINT NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
-
-INSERT INTO org_employee_sequence VALUES ('ZD', 1);
 
 CREATE TABLE iam_session (
     id          BIGINT      NOT NULL AUTO_INCREMENT,
@@ -78,8 +62,6 @@ CREATE TABLE org_employee (
     job_title         VARCHAR(128),
     level_code        VARCHAR(64)  COMMENT '组织层级选项编码',
     employment_status VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
-    resignation_date DATETIME(6),
-    resignation_reason VARCHAR(500),
     entry_date        DATE,
     phone             VARCHAR(32),
     phone_status      BOOLEAN      NOT NULL DEFAULT FALSE COMMENT '是否隐藏手机号',
@@ -111,43 +93,6 @@ CREATE TABLE org_employee (
     CHECK (is_outer IN (FALSE, TRUE)),
     CHECK (employment_status IN ('PENDING', 'ACTIVE', 'LEFT'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
-
-CREATE TABLE sys_config (
-    id            BIGINT       NOT NULL AUTO_INCREMENT,
-    category      VARCHAR(64)  NOT NULL COMMENT '参数分组',
-    config_name   VARCHAR(128) NOT NULL COMMENT '参数名称',
-    config_key    VARCHAR(128) NOT NULL COMMENT '参数唯一标识',
-    config_value  JSON         NOT NULL COMMENT '参数值',
-    config_type   VARCHAR(16)  NOT NULL DEFAULT 'SYSTEM' COMMENT '参数类型',
-    visible       BOOLEAN      NOT NULL DEFAULT FALSE COMMENT '是否允许前端按键读取',
-    description   VARCHAR(500) COMMENT '参数说明',
-    version       BIGINT       NOT NULL DEFAULT 1 COMMENT '版本号',
-    created_by    BIGINT       COMMENT '创建人',
-    created_at    DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-    updated_by    BIGINT       COMMENT '最后修改人',
-    updated_at    DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-    PRIMARY KEY (id),
-    UNIQUE KEY uq_sys_config_key (config_key),
-    KEY idx_sys_config_category (category),
-    FOREIGN KEY (created_by) REFERENCES org_employee (id),
-    FOREIGN KEY (updated_by) REFERENCES org_employee (id),
-    CHECK (TRIM(category) <> ''),
-    CHECK (TRIM(config_name) <> ''),
-    CHECK (TRIM(config_key) <> ''),
-    CHECK (config_type IN ('SYSTEM', 'CUSTOM')),
-    CHECK (visible IN (FALSE, TRUE)),
-    CHECK (config_key <> 'security.default_password' OR visible = FALSE),
-    CHECK (version >= 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin COMMENT='系统参数配置表';
-
--- 可在导入前通过同一连接设置 @crm_default_password。未设置时保留 JSON null，禁止直接开户。
-INSERT INTO sys_config (category, config_name, config_key, config_value, config_type, visible, description)
-VALUES
-    ('security', '页面水印设置', 'security.page_watermark', '{"enabled":false,"size":"SMALL"}',
-     'SYSTEM', FALSE, '控制工作台页面水印的显示状态和尺寸'),
-    ('security', '新员工默认密码', 'security.default_password', COALESCE(JSON_QUOTE(@crm_default_password), 'null'),
-     'SYSTEM', FALSE, '直接开通员工账号时使用的初始密码，首次登录必须修改');
-SET @crm_default_password = NULL;
 
 -- 财务资料按员工一对一保存，普通员工查询无需读取银行信息。
 CREATE TABLE org_employee_finance (
@@ -345,25 +290,8 @@ CREATE TABLE iam_employee_role (
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
-DELIMITER //
-
-CREATE TRIGGER sys_config_protect_delete
-BEFORE DELETE ON sys_config FOR EACH ROW
-BEGIN
-    IF OLD.config_type = 'SYSTEM' THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cannot delete a system parameter';
-    END IF;
-END//
-
-CREATE TRIGGER sys_config_protect_update
-BEFORE UPDATE ON sys_config FOR EACH ROW
-BEGIN
-    IF OLD.config_type = 'SYSTEM' AND (NEW.config_type <> OLD.config_type OR NEW.config_key <> OLD.config_key) THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cannot change a system parameter key or type';
-    END IF;
-END//
-
 -- 自引用校验使用触发器，以便在插入时检查 MySQL 分配的自增 ID。
+DELIMITER //
 
 CREATE TRIGGER org_department_prevent_self_parent_insert
 AFTER INSERT ON org_department FOR EACH ROW
@@ -406,10 +334,6 @@ INSERT INTO iam_permission (code, name, supports_department_scope) VALUES
     ('org.employee.manage', '维护员工和任职关系', FALSE),
     ('org.role.read', '查看角色', FALSE),
     ('org.role.manage', '维护角色和角色权限', FALSE),
-    ('org.account.read', '查看员工账号', FALSE),
-    ('org.account.manage', '维护员工账号', FALSE),
-    ('org.employee.finance.read', '查看员工财务资料', FALSE),
-    ('org.employee.finance.manage', '维护员工银行资料', FALSE),
     ('org.role.assign', '为员工分配或撤销角色', FALSE);
 
 -- 首次启动时由后端为全新库创建首个超管，密码不写入脚本。

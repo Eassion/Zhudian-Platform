@@ -117,4 +117,4 @@
 
 ## 对照实现
 
-[认证控制器](../src/main/java/com/crm/auth/AuthController.java)和[组织控制器](../src/main/java/com/crm/organization/controller)定义路由。请求字段校验见[组织请求模型](../src/main/java/com/crm/organization/dto)，表约束见[建表脚本](../organization-schema.sql)。现有[部门联调脚本](../tests/departments.py)和[超管联调脚本](../tests/super_admin.py)可用于核对部分验收场景，运行方法见[项目说明](../README.md)。
+[认证控制器](../src/main/java/com/crm/auth/AuthController.java)和[组织控制器](../src/main/java/com/crm/organization/controller)定义路由。请求字段校验见[组织请求模型](../src/main/java/com/crm/organization/dto)，表约束见[建表脚本](../src/main/resources/db/migration)。现有[部门联调脚本](../tests/departments.py)和[超管联调脚本](../tests/super_admin.py)可用于核对部分验收场景，运行方法见[项目说明](../README.md)。

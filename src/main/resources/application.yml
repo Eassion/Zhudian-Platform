@@ -5,6 +5,11 @@ spring:
     url: "${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true}"
     username: "${CRM_DB_USER:crm}"
     password: "${CRM_DB_PASSWORD:}"
+  flyway:
+    baseline-on-migrate: false
+    clean-disabled: true
+    validate-on-migrate: true
+    validate-migration-naming: true
   mvc:
     problemdetails:
       enabled: true

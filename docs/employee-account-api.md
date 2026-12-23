@@ -95,4 +95,4 @@
 | 同一员工连续提交不同飞书身份 | 两次写入串行处理，最终采用最后一次成功写入的值 |
 | 冻结账号后重新启用 | 旧会话仍然失效，需重新登录。飞书绑定保持不变 |
 
-实现入口见 [EmployeeService](../src/main/java/com/crm/organization/service/EmployeeService.java)、[AccountRepository](../src/main/java/com/crm/organization/repository/AccountRepository.java)、[EmployeeRepository](../src/main/java/com/crm/organization/repository/EmployeeRepository.java)、[PasswordPolicy](../src/main/java/com/crm/common/security/PasswordPolicy.java) 和 [表结构](../organization-schema.sql)。
+实现入口见 [EmployeeService](../src/main/java/com/crm/organization/service/EmployeeService.java)、[AccountRepository](../src/main/java/com/crm/organization/repository/AccountRepository.java)、[EmployeeRepository](../src/main/java/com/crm/organization/repository/EmployeeRepository.java)、[PasswordPolicy](../src/main/java/com/crm/common/security/PasswordPolicy.java) 和 [表结构](../src/main/resources/db/migration)。

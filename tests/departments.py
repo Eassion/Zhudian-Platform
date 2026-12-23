@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from super_admin import DEFAULT_PASSWORD, ENV, first_login, login, server, sql, test_database
+from super_admin import configure_default_password, DEFAULT_PASSWORD, ENV, first_login, login, server, sql, test_database
 
 
 def verify(url, password):
@@ -248,5 +248,6 @@ if __name__ == '__main__':
     password = secrets.token_urlsafe(24)
     ENV['CRM_DEPARTMENT_CONFIRMATION_KEY'] = secrets.token_urlsafe(32)
     with test_database(), tempfile.TemporaryDirectory() as directory, server(Path(directory), password) as url:
+        configure_default_password()
         verify(url, password)
         verify_instances(Path(directory), url, password)

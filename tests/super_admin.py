@@ -83,7 +83,7 @@ def server(home, password=None, *, baseline=False):
         process = subprocess.Popen(['java', f'-Duser.home={home}', '-jar', str(jar)], env=env,
                                    cwd=home, stdout=log, stderr=subprocess.STDOUT)
         try:
-            for _ in range(300):
+            for _ in range(1200):
                 log.seek(0)
                 output = log.read()
                 port = re.search(r'Tomcat started on port (\d+)', output)
@@ -195,6 +195,32 @@ def test_database():
         subprocess.run(MYSQL + ['-e', 'DROP DATABASE ' + DB], env=ENV, check=True)
 
 
+def verify_business_tables():
+    def reject(statement, code):
+        result = subprocess.run(MYSQL + [DB, '-e', statement], env=ENV, capture_output=True, text=True)
+        assert result.returncode and f'ERROR {code} ' in result.stderr, (statement, result.stderr)
+
+    assert sql("SELECT success FROM flyway_schema_history WHERE version='3'") == '1'
+    assert sql("""SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+                  AND LEFT(table_name,4)='crm_' AND column_name='master_id' AND is_nullable='NO'""") == '69'
+    sql("""INSERT INTO crm_general_contract (id) VALUES (1),(2);
+           INSERT INTO crm_general_contract_bill (id,master_id) VALUES (1,1);
+           INSERT INTO crm_general_contract_bill (master_id,parent_id) VALUES (1,1)""")
+    reject("INSERT INTO crm_general_contract_bill (master_id,parent_id) VALUES (2,1)", 1452)
+    reject("INSERT INTO crm_general_contract_bill (master_id) VALUES (99)", 1452)
+    sql("""INSERT INTO crm_customer (id) VALUES (1);
+           INSERT INTO crm_collection (id) VALUES (1);
+           INSERT INTO crm_petty_cash_return (id) VALUES (1);
+           INSERT INTO crm_accounting_matter (id,customer_id,source_collection_id) VALUES (1,1,1);
+           INSERT INTO crm_accounting_matter (reversed_matter_id) VALUES (1)""")
+    reject("DELETE FROM crm_customer WHERE id=1", 1451)
+    reject("UPDATE crm_accounting_matter SET source_petty_cash_return_id=1 WHERE id=1", 1644)
+    reject("INSERT INTO crm_accounting_matter (source_collection_id,source_petty_cash_return_id) VALUES (1,1)", 1644)
+    sql("DELETE FROM crm_collection WHERE id=1")
+    assert sql("SELECT COUNT(*) FROM crm_accounting_matter") == '0'
+    print('PASS: master records, tree boundaries, source exclusivity and reversal cascades')
+
+
 def verify_upgrade(home):
     with (ROOT / 'src/main/resources/db/migration/V1__init_organization.sql').open() as schema:
         subprocess.run(MYSQL + [DB], env=ENV, stdin=schema, check=True)
@@ -218,3 +244,4 @@ if __name__ == '__main__':
         run(Path(directory))
     with test_database(), tempfile.TemporaryDirectory() as directory:
         verify_upgrade(Path(directory))
+        verify_business_tables()

@@ -111,6 +111,7 @@ WHERE config_key = 'security.default_password' AND version = ?;
 | `POST /departments/{id}/merge`、`/disable`、`/copy` | 提交目标和确认凭据后合并、级联停用或复制 |
 | `DELETE /departments/{id}` | 用 `X-Department-Confirmation` 请求头确认删除，成功返回 204。存在子部门（含停用）、员工任职、所属角色或部门授权时返回 409 |
 | `GET /page-watermark` | 查询当前登录员工的[页面水印](docs/api-design.md#页面水印) |
+| `GET /page-watermark/config`、`PUT /page-watermark/config` | 超级管理员读取和保存页面水印配置 |
 | `GET /employees`、`GET /employees/{id}` | 员工分页查询和详情，列表支持 `keyword`、`departmentId`、`status`、`page`、`size` |
 | `POST /employees`、`PUT /employees/{id}` | 建档和编辑资料、直属上级与在职状态。可同时设置任职、账号及角色授权 |
 | `PUT /employees/{id}/departments` | 设置主部门和兼职部门 |

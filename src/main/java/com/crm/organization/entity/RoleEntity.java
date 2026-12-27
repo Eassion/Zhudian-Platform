@@ -5,6 +5,9 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.crm.organization.model.RoleModels.Role;
+import com.crm.organization.model.RoleModels.RoleType;
+
+import java.time.LocalDateTime;
 
 @TableName("iam_role")
 public class RoleEntity {
@@ -18,19 +21,39 @@ public class RoleEntity {
     private boolean enabled;
     private Long departmentId;
 
+    @TableField("is_sys")
+    private boolean systemPreset;
+    private Integer roleType;
+    @TableField("business_name")
+    private String businessCode;
+    @TableField(exist = false)
+    private String businessLabel;
+    private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
+    private Long version;
     private Long createdBy;
     private Long updatedBy;
 
     protected RoleEntity() {}
 
-    public RoleEntity(String code, String name, String description, boolean builtin, boolean enabled, long actor) {
+    public RoleEntity(String code, String name, String description, RoleType type,
+                      String businessCode, boolean enabled, long actor) {
         createdBy = actor;
         updatedBy = actor;
         this.code = code;
         this.name = name;
         this.description = description;
-        this.builtin = builtin;
+        this.roleType = type.value();
+        this.businessCode = businessCode;
         this.enabled = enabled;
+    }
+
+    public Long getVersion() {
+        return version;
+    }
+
+    public boolean getSystemPreset() {
+        return systemPreset;
     }
 
     public Long getUpdatedBy() {
@@ -66,6 +89,10 @@ public class RoleEntity {
     }
 
     public Role toModel() {
-        return new Role(id, code, name, description, builtin, enabled);
+        RoleType type = RoleType.fromDatabase(roleType);
+        return new Role(id, code, name, description, builtin, enabled, type,
+                type == RoleType.BUSINESS ? businessCode : null,
+                type == RoleType.BUSINESS ? businessLabel : null, systemPreset,
+                createdBy, updatedBy, createdAt, updatedAt, version.toString());
     }
 }

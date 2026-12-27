@@ -231,6 +231,7 @@ def verify_upgrade(home):
         subprocess.run(MYSQL + [DB], env=ENV, stdin=schema, check=True)
     sql("""INSERT INTO iam_account (login_name,password_hash,status,updated_at)
            VALUES ('admin','legacy-hash','ACTIVE','2025-01-01');
+           INSERT INTO iam_role(code,name,updated_at) VALUES ('roleApi351','Legacy','2025-01-01');
            INSERT INTO org_employee (account_id,employee_no,name,employment_status)
            VALUES (1,'ZD000042','Admin','ACTIVE');
            INSERT INTO iam_employee_role (employee_id,role_id,scope_type) VALUES (1,1,'COMPANY')""")
@@ -238,6 +239,9 @@ def verify_upgrade(home):
         assert sql("SELECT type FROM flyway_schema_history WHERE version='1' AND success") == 'BASELINE'
         assert sql("SELECT COUNT(*) FROM iam_account WHERE id=1 AND activated AND password_hash='legacy-hash' "
                    "AND updated_at='2025-01-01' AND activated_at=updated_at") == '1'
+        assert sql("SELECT last_number FROM iam_role_code_sequence WHERE id=1") == '351'
+        assert sql("SELECT COUNT(*) FROM iam_role WHERE code='roleApi351' AND role_type IS NULL "
+                   "AND version=1 AND updated_at='2025-01-01'") == '1'
         assert sql("SELECT next_value FROM org_employee_sequence WHERE prefix='ZD'") == '43'
         assert sql("SELECT COUNT(*) FROM iam_employee_role WHERE employee_id=1 AND role_id=1") == '1'
         assert sql("SELECT COUNT(*) FROM iam_permission") == '11'

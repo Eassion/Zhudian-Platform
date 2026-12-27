@@ -2,7 +2,7 @@
 
 业务对象的标准授权方案见[标准权限组数据库设计](business-permissions.md)。Flyway V4 自动初始化四张表和业务对象目录。
 
-依据 [MySQL 8.4 业务表迁移脚本](../src/main/resources/db/migration) 整理，本文涵盖组织与系统模块的 18 张表的 142 个字段，以及 1 个视图的 3 个输出字段。V3 新增的 170 张表另见[业务表索引](business-tables.md)。
+依据 [MySQL 8.4 业务表迁移脚本](../src/main/resources/db/migration) 整理，本文涵盖组织与系统模块的 19 张表的 145 个字段，以及 1 个视图的 3 个输出字段。V3 新增的 170 张表另见[业务表索引](business-tables.md)。
 
 [系统参数](#系统参数) · [账号与登录](#账号与登录) · [部门与任职](#部门与任职) · [员工与关联资料](#员工与关联资料) · [角色与权限](#角色与权限) · [部门层级视图](#部门层级视图)
 
@@ -231,8 +231,8 @@
 | `description` | `TEXT` | 是 | `NULL` | 角色职责或用途说明 |
 | `is_builtin` | `BOOLEAN` | 否 | `FALSE` | 是否为内置角色。内置角色由系统维护，普通角色编辑接口不能修改 |
 | `is_sys` | `TINYINT` | 否 | `(is_builtin)` | 是否为系统预置角色，取值为 0 或 1。插入时默认沿用 `is_builtin` 的值 |
-| `role_type` | `INT` | 是 | `NULL` | 角色类型编码 |
-| `business_name` | `VARCHAR(128)` | 是 | `NULL` | 业务权限对象名称 |
+| `role_type` | `INT` | 是 | `NULL` | 角色类型，1 为标准角色，2 为业务角色。历史记录允许为空 |
+| `business_name` | `VARCHAR(128)` | 是 | `NULL` | 业务对象 API 编码，对应 `sys_object.code`。中文名实时查目录，标准角色为空 |
 | `biz_type` | `VARCHAR(64)` | 是 | `NULL` | 角色的业务类型编码 |
 | `department_id` | `BIGINT` | 是 | `NULL` | 角色所属部门 ID，可为空。该字段不限定员工的授权范围。外键引用 `org_department.id` |
 | `owner_id` | `BIGINT` | 是 | `NULL` | 角色所有人的员工 ID。外键引用 `org_employee.id` |
@@ -243,6 +243,20 @@
 | `updated_by` | `BIGINT` | 是 | `NULL` | 最后更新角色的员工 ID。外键引用 `org_employee.id` |
 | `created_at` | `DATETIME(6)` | 否 | `CURRENT_TIMESTAMP(6)` | 角色创建时间 |
 | `updated_at` | `DATETIME(6)` | 否 | `CURRENT_TIMESTAMP(6)` | 角色记录最后更新时间。数据有变化时自动更新 |
+| `version` | `BIGINT` | 否 | `1` | PATCH、完整 PUT、部门合并迁移角色归属均递增。PATCH 必须校验原版本 |
+
+[V5 角色管理迁移](../src/main/resources/db/migration/V5__role_management.sql) 只为无业务关联且具备内置及预置标识的 `ORG_ADMIN` 补齐标准类型。其他空类型仅在没有业务值且无项目成员引用时按标准角色展示，未知类型保留待核对。业务角色目前只支持 `project3X__bm`，对应 `crm_project_member.business_roles_bm_id` 引用的角色。
+
+删除角色前先检查 `iam_employee_role.role_id`、`crm_project_member.business_roles_bm_id` 和 `iam_group_member.role_id`，任何引用均阻止删除。通过后在同一事务中先删除 `iam_role_permission` 再删除角色，跟进人关系由已有外键级联清理。
+
+### `iam_role_code_sequence` 角色建议编码计数器
+
+| 字段 | 类型 | 可空 | 默认值或生成方式 | 字段说明 |
+| --- | --- | :---: | --- | --- |
+| `id` | `TINYINT` | 否 | — | 主键，固定为 1 |
+| `last_number` | `BIGINT` | 否 | — | 上次取号的非负整数，空库从 0 初始化 |
+
+V5 使用已有 `roleApi` 编码中不带前导零的 1～18 位正整数后缀最大值初始化。取号事务锁定单行后递增并跳过已占编码，可跳号。手工输入或取号后冲突由 `uq_iam_role_code` 兜底。
 
 ### `iam_role_follow_up` 角色跟进人
 

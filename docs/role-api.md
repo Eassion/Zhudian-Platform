@@ -9,7 +9,7 @@
 | 能力 | 接口要求的全公司权限 |
 | --- | --- |
 | 查询权限点、角色、员工授权 | `org.role.read` |
-| 新建或修改自定义角色 | `org.role.manage` |
+| 获取建议编码和业务候选，新建、复制保存、修改或删除自定义角色 | `org.role.manage` |
 | 授予或撤销员工角色 | `org.role.assign` |
 
 三个权限独立检查。普通操作者还必须拥有所管理权限点的全公司权限。只有部门范围的查看能力时，不能再把该能力授给他人。内置角色的授予和撤销只允许超管执行。
@@ -46,53 +46,99 @@
 
 `GET /api/org/roles` · `org.role.read` · 200
 
-无需参数。返回角色数组，包含停用角色。内置角色排在前面，同组按 ID 升序。每项字段与下方详情中的 `role` 相同。编辑权限前需要先读取详情，列表未返回权限集合。
+无参时返回全部角色数组，包含停用角色，内置优先、同组按 ID 升序。每项与详情中的 `role` 相同，列表不含权限集合。无匹配返回 `[]`。例如 `GET /api/org/roles?roleType=BUSINESS&keyword=项目`。
+
+| 可选参数 | 含义 |
+| --- | --- |
+| `roleType` | `STANDARD` 或 `BUSINESS`，省略时含待核实类型。非法值返回 400 |
+| `keyword` | 去首尾空白，最多 128 字，空白不过滤。区分大小写，在名称或 API 名称中查找字面子串，`%`、`_` 无通配含义。与类型条件同时生效 |
 
 ### 查询角色详情
 
 `GET /api/org/roles/{id}` · `org.role.read` · 200
 
-按角色 ID 查找，角色不存在返回 404。自定义角色读取 `iam_role_permission`。内置超管角色 `ORG_ADMIN` 动态返回全部已登记权限点，即使没有逐条配置角色权限关联也生效。
+不存在返回 404。自定义角色读取 `iam_role_permission`，内置超管 `ORG_ADMIN` 动态返回全部登记权限点。审计人取员工 ID，系统数据可为空。`version` 是十进制字符串，编辑时原样回传。
 
 ```json
 {
   "role": {
-    "id": 7, "code": "SALES_READER", "name": "业务查看员",
-    "description": "查看组织及人员", "builtin": false, "enabled": true
+    "id": 52, "code": "roleApi352", "name": "项目经理",
+    "description": "负责项目管理", "builtin": false, "isSys": false, "enabled": true,
+    "roleType": "BUSINESS", "businessCode": "project3X__bm", "businessName": "项目成员",
+    "createdBy": 12, "updatedBy": 12, "createdAt": "2026-12-01T09:30:00",
+    "updatedAt": "2026-12-01T09:30:00", "version": "1"
   },
-  "permissionCodes": ["org.department.read", "org.employee.read"]
+  "permissionCodes": []
 }
 ```
+
+标准角色的两个业务字段均为 null。无类型、无业务值且无项目成员引用的旧角色按标准角色展示。无法识别的类型返回 null。业务对象目录项缺失时保留业务编码，中文名为 null。
+
+### 获取建议编码
+
+`GET /api/org/roles/suggested-code` · `org.role.manage` · 200
+
+返回 `{"code":"roleApi352"}`，响应禁止缓存。每次调用分配新序号，允许跳号，不占用角色记录。进入新建、复制页面及“保存并新建”成功后调用。建议编码可改，最终保存时以数据库唯一约束为准。
+
+### 查询关联业务
+
+`GET /api/org/roles/business-options` · `org.role.manage` · 200
+
+返回 `[{"code":"project3X__bm","name":"项目成员"}]`。只开放目录中已支持角色关联的对象，包含符合条件的子对象。无候选返回 `[]`。角色关联业务不授予项目访问权限。
 
 ### 新建自定义角色
 
-`POST /api/org/roles` · `org.role.manage` · 201，返回角色详情和 Location
+`POST /api/org/roles` · `org.role.manage` · 201，返回角色详情和 `Location`
 
 ```json
 {
-  "code": "SALES_READER", "name": "业务查看员",
-  "description": "查看组织及人员", "enabled": true,
-  "permissionCodes": ["org.department.read", "org.employee.read"]
+  "name": "项目经理", "code": "roleApi352", "description": "负责项目管理",
+  "roleType": "BUSINESS", "businessCode": "project3X__bm", "permissionCodes": []
 }
 ```
 
-| 新建和更新共用字段 | 约束 |
-| --- | --- |
-| `code` | 非空白字符串，最多 64 个字符，去首尾空白，唯一 |
-| `name` | 非空白字符串，最多 128 个字符，去首尾空白 |
-| `description` | 可空，最多 8000 个字符 |
-| `enabled` | 可选布尔值，新建默认 true，更新时省略则保持原值 |
-| `permissionCodes` | 必填字符串数组，按集合去重。每项非空白且不超过 100 个字符，允许空数组 |
+新页面显式传 `roleType`，标准角色示例为 `{"name":"资料员","code":"roleApi353","roleType":"STANDARD"}`。从 `role.id` 取新 ID。
 
-先拒绝保留编码 `ORG_ADMIN`，再校验每个编码已登记且操作者有权分配。通过后在同一事务中插入 `iam_role` 和权限关联。未知权限点返回 400，超出可分配范围返回 403，保留或重复的角色编码返回 409。
+| 字段 | 基本信息创建规则 |
+| --- | --- |
+| `name`、`code` | 必填，去首尾空白后分别为 1～10 字和 1～64 字。编码全局唯一，重复或使用 `ORG_ADMIN` 返回 409 |
+| `description` | 可空，最多 8000 字符 |
+| `roleType`、`businessCode` | 默认 `STANDARD`，业务编码省略或为 null。`BUSINESS` 必须提交有效候选编码，保存时重新验证。参数错误返回 400 |
+| `enabled`、`permissionCodes` | 新角色默认启用，权限为空。禁止提交 false 或非空权限集合。内置、系统预置及审计字段由服务端维护 |
+
+**复制角色**　先用读权限查询来源详情，再取新编码。前端给名称追加“副本”，超长时由用户修改。POST 额外传 `copyFromRoleId`，要求同时具有读取和管理权限。来源不存在返回 404。服务端只保存请求中校验通过的基本信息，不继承权限点、员工关系、权限组、业务引用或跟进人。
+
+**旧版 POST 兼容**　只传旧字段且显式传 `permissionCodes` 时仍按标准角色创建，支持原 128 字名称上限、可选启用状态和权限集合。传入 `roleType`、`businessCode` 或 `copyFromRoleId` 任一字段即按新规则处理。旧请求中权限编码必须已登记且可委派，未知返回 400，越权返回 403。
+
+```json
+{"code":"SALES_READER","name":"业务查看员","enabled":true,"permissionCodes":["org.employee.read"]}
+```
+
+### 编辑基本信息
+
+`PATCH /api/org/roles/{id}` · `org.role.manage` · 200，返回最新详情
+
+```json
+{"version":"1","name":"项目负责人","description":null}
+```
+
+`version` 必填，名称和描述至少提交一项。未传字段保持原值，描述传 null 表示清空，改名限 10 字，原有超长名称可原样保留。禁止提交其他字段，参数错误返回 400。启用状态、授权范围和权限点不变。版本过期返回 409，刷新后确认差异再保存。
+
+PATCH、PUT、DELETE 均检查现有权限点的可委派范围。无权管理返回 403，角色不存在返回 404，内置或系统预置角色返回 409。
+
+### 删除角色
+
+`DELETE /api/org/roles/{id}` · `org.role.manage` · 204，无响应体
+
+前端确认后发起。按员工授权、项目成员、权限组顺序检查，任一引用尚在均返回 409 及解除提示，包含停用关系。允许删除时在同一事务内清理权限点关联、角色行和跟进人。重复删除返回 404。
 
 ### 编辑或停用自定义角色
 
 `PUT /api/org/roles/{id}` · `org.role.manage` · 200，返回角色详情
 
-提交与新建相同的完整请求结构。必须回传原编码和完整权限集合。`permissionCodes: []` 清空该角色的全部权限，省略描述会清空描述。停用但希望保留权限配置时，传 `enabled=false` 并保留原权限集合。
+沿用旧版 POST 字段。必须回传原编码、名称和完整权限集合。改名限 10 字，原有超长名称可保留。禁止提交角色类型及关联业务。建议传入 `version` 检查冲突，旧客户端省略时不校验读取时版本。成功后版本递增。`permissionCodes: []` 清空该角色的全部权限，省略描述会清空描述。停用但希望保留权限配置时，传 `enabled=false` 并保留原权限集合。
 
-1. 锁定内置角色记录后检查操作权限。目标不存在返回 404，修改内置角色或更改编码返回 409。
+1. 锁定内置角色记录后检查操作权限。目标不存在返回 404，修改内置、系统预置角色或更改编码返回 409。
 2. 分别校验操作者是否有权管理原权限和目标权限。即使只删除某项权限，也需要拥有相应全公司权限。
 3. 更新角色和审计人，删除旧集合独有的关联，插入新集合独有的关联。任一写入失败则整体回滚。
 4. 停用角色保留员工授权记录。再次启用后仍满足范围条件的授权重新生效。后续组织请求会重新查询权限，无需重新登录。

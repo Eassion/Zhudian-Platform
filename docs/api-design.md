@@ -1,6 +1,6 @@
 # CRM 后端接口设计索引
 
-本索引按业务模块收录 61 个接口。点击下方的操作名称可直接查看对应的请求、返回值、处理步骤和失败条件。涉及多表写入、权限变化或并发的接口还列出事务边界与验收场景。
+本索引按业务模块收录 65 个接口。点击下方的操作名称可直接查看对应的请求、返回值、处理步骤和失败条件。涉及多表写入、权限变化或并发的接口还列出事务边界与验收场景。
 
 | 模块 | 接口数 | 重点 |
 | --- | ---: | --- |
@@ -9,7 +9,7 @@
 | [登录与会话](auth-api.md) | 4 | 登录方式、令牌轮换、重复刷新和退出 |
 | [员工档案与任职](employee-api.md) | 5 | 可见范围、汇报链、离职和主兼职切换 |
 | [登录账号与飞书](employee-account-api.md) | 5 | 开通、冻结、会话撤销和飞书换绑 |
-| [角色与员工授权](role-api.md) | 8 | 权限委派、范围计算和超管保护 |
+| [角色与员工授权](role-api.md) | 12 | 角色管理、权限委派、范围计算和超管保护 |
 | [部门管理](department-api.md) | 14 | 组织树、排序、主管和需确认的批量操作 |
 | [标准权限组与业务数据](standard-permission-group-design.md) | 12 | 权限组与对象目录 6 个，支出合同与付款申请 6 个 |
 
@@ -95,7 +95,11 @@
 | `GET /api/org/permissions` | [查询权限点](role-api.md#查询权限点) |
 | `GET /api/org/roles` | [查询角色列表](role-api.md#查询角色列表) |
 | `GET /api/org/roles/{id}` | [查询角色详情](role-api.md#查询角色详情) |
-| `POST /api/org/roles` | [新建自定义角色](role-api.md#新建自定义角色) |
+| `GET /api/org/roles/suggested-code` | [获取建议编码](role-api.md#获取建议编码) |
+| `GET /api/org/roles/business-options` | [查询关联业务](role-api.md#查询关联业务) |
+| `POST /api/org/roles` | [新建或复制角色](role-api.md#新建自定义角色) |
+| `PATCH /api/org/roles/{id}` | [编辑基本信息](role-api.md#编辑基本信息) |
+| `DELETE /api/org/roles/{id}` | [删除角色](role-api.md#删除角色) |
 | `PUT /api/org/roles/{id}` | [编辑或停用自定义角色](role-api.md#编辑或停用自定义角色) |
 | `GET /api/org/employees/{id}/roles` | [查询员工角色分配](role-api.md#查询员工角色分配) |
 | `POST /api/org/employees/{id}/roles` | [授予角色及数据范围](role-api.md#授予角色及数据范围) |

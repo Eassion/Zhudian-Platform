@@ -88,7 +88,7 @@ public class DepartmentRelations {
                 SELECT ?,follower_id FROM org_department_follow_up WHERE department_id=?
                 ON DUPLICATE KEY UPDATE department_id=?
                 """).params(target, source, target).update();
-        jdbc.sql("UPDATE iam_role SET department_id=?,updated_by=? WHERE department_id=?")
+        jdbc.sql("UPDATE iam_role SET department_id=?,updated_by=?,version=version+1 WHERE department_id=?")
                 .params(target, actor, source).update();
         jdbc.sql("""
                 DELETE s FROM iam_employee_role s JOIN iam_employee_role t

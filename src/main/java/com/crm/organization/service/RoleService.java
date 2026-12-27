@@ -1,7 +1,10 @@
 package com.crm.organization.service;
 
 import com.crm.common.exception.ApiErrors;
+import com.crm.organization.dto.EmployeeRequests.RoleMode;
+import com.crm.organization.dto.RoleRequests.CreateInput;
 import com.crm.organization.dto.RoleRequests.GrantInput;
+import com.crm.organization.dto.RoleRequests.PatchInput;
 import com.crm.organization.dto.RoleRequests.RoleInput;
 import com.crm.organization.model.EmployeeModels.Employee;
 import com.crm.organization.model.EmployeeModels.EmploymentStatus;
@@ -9,8 +12,6 @@ import com.crm.organization.repository.RoleRepository;
 import com.crm.organization.vo.RoleDetail;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import com.crm.organization.dto.EmployeeRequests.RoleMode;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,9 +40,24 @@ public class RoleService {
 
     // 校验角色查看权限后读取角色列表。
     @Transactional(readOnly = true)
-    public List<Role> list(String login) {
+    public List<Role> list(String login, String roleType, String keyword) {
         access.requireCompany(access.employeeId(login), ROLE_READ);
-        return roles.findRoles();
+        String search = keyword == null ? "" : keyword.strip();
+        if (search.codePointCount(0, search.length()) > 128) throw ApiErrors.badRequest("搜索关键词过长");
+        return roles.findRoles(roleType == null ? null : parseType(roleType), search.isEmpty() ? null : search);
+    }
+
+    @Transactional(readOnly = true)
+    public List<BusinessOption> businessOptions(String login) {
+        manager(login);
+        return roles.businessOptions();
+    }
+
+    public SuggestedCode suggestCode(String login) {
+        return writes.run(() -> {
+            manager(login);
+            return new SuggestedCode(roles.nextCode());
+        });
     }
 
     // 校验角色查看权限后读取角色和关联权限点。
@@ -59,44 +75,126 @@ public class RoleService {
         return roles.findPermissions();
     }
 
-    // 校验角色编码和权限分配资格后，在事务内保存角色及其权限点。
-    public RoleDetail create(String login, RoleInput input) {
+    public RoleDetail create(String login, CreateInput input) {
         return writes.run(() -> {
-            long actor = access.employeeId(login);
-            access.requireCompany(actor, ROLE_MANAGE);
-            String code = input.code().trim();
-            if (code.equals(ADMIN_CODE)) {
-                throw ApiErrors.conflict("该角色编码由系统保留");
+            long actor = manager(login);
+            if (input.copyFromRoleId != null) {
+                access.requireCompany(actor, ROLE_READ);
+                requireRole(input.copyFromRoleId);
+            }
+            String code = checkedCode(input.code);
+            if (ADMIN_CODE.equals(code)) throw ApiErrors.conflict("该角色编码由系统保留");
+            boolean legacy = input.legacy();
+            String name = checkedName(input.name, null, legacy ? 128 : 10);
+            RoleType type = input.roleType == null ? RoleType.STANDARD : parseType(input.roleType);
+            String businessCode = input.businessCode();
+            if (type == RoleType.BUSINESS) {
+                if (roles.businessOptions().stream().noneMatch(option -> option.code().equals(businessCode))) {
+                    throw ApiErrors.badRequest("请选择有效的关联业务");
+                }
+            } else if (businessCode != null) {
+                throw ApiErrors.badRequest("标准角色不能关联业务");
+            }
+            if (legacy) {
+                validatePermissions(actor, input.permissionCodes);
+            } else {
+                if (Boolean.FALSE.equals(input.enabled)) throw ApiErrors.badRequest("新建角色必须启用");
+                if (input.permissionCodes != null && !input.permissionCodes.isEmpty()) {
+                    throw ApiErrors.badRequest("基本信息创建和复制不能分配权限点");
+                }
+            }
+            long id = roles.insertRole(code, name, input.description, type, businessCode,
+                    !Boolean.FALSE.equals(input.enabled), actor);
+            if (legacy) savePermissions(id, input.permissionCodes);
+            return detail(id);
+        });
+    }
+
+    public RoleDetail patch(String login, long id, PatchInput input) {
+        return writes.runIdentityChange(() -> {
+            long actor = manager(login);
+            if (input.name == null && !input.hasDescription()) throw ApiErrors.badRequest("请提交角色名称或描述");
+            Role role = editable(actor, id);
+            String name = input.name == null ? null : checkedName(input.name, role.name(), 10);
+            roles.updateRole(id, version(input.version), name, input.hasDescription(), input.description(), null, actor);
+            return detail(id);
+        });
+    }
+
+    public void delete(String login, long id) {
+        writes.runIdentityChange(() -> {
+            long actor = manager(login);
+            editable(actor, id);
+            roles.deleteRole(id);
+            return null;
+        });
+    }
+
+    // 完整更新仍按差异同步权限点，旧客户端可不传版本。
+    public RoleDetail update(String login, long id, RoleInput input) {
+        return writes.runIdentityChange(() -> {
+            long actor = manager(login);
+            Role role = editable(actor, id);
+            if (!role.code().equals(checkedCode(input.code()))) {
+                throw ApiErrors.conflict("角色编码创建后不能修改");
             }
             validatePermissions(actor, input.permissionCodes());
-            long id = roles.insertRole(code, input.name().trim(), input.description(),
-                    false, input.enabled() == null || input.enabled(), actor);
+            boolean enabled = input.enabled() == null ? role.enabled() : input.enabled();
+            if (enabled && !role.enabled()) access.guardRoles(actor, Set.of(id));
+            long expected = version(input.version() == null ? role.version() : input.version());
+            roles.updateRole(id, expected, checkedName(input.name(), role.name(), 10), true,
+                    input.description(), enabled, actor);
             savePermissions(id, input.permissionCodes());
             return detail(id);
         });
     }
 
-    // 校验角色是否允许编辑及权限是否可分配，再更新角色和权限关系。
-    public RoleDetail update(String login, long id, RoleInput input) {
-        // 与部门迁移串行，避免校验可分配权限后角色内容发生变化。
-        return writes.runIdentityChange(() -> {
-            long actor = access.employeeId(login);
-            access.requireCompany(actor, ROLE_MANAGE);
-            Role role = requireRole(id);
-            if (role.builtin()) {
-                throw ApiErrors.conflict("内置角色由系统维护");
-            }
-            if (!role.code().equals(input.code().trim())) {
-                throw ApiErrors.conflict("角色编码创建后不能修改");
-            }
-            access.requireDelegable(actor, roles.findRolePermissions(id));
-            validatePermissions(actor, input.permissionCodes());
-            boolean enabled = input.enabled() == null ? role.enabled() : input.enabled();
-            if (enabled && !role.enabled()) access.guardRoles(actor, Set.of(id));
-            roles.updateRole(id, input.name().trim(), input.description(), enabled, actor);
-            savePermissions(id, input.permissionCodes());
-            return detail(id);
-        });
+    private long manager(String login) {
+        long actor = access.employeeId(login);
+        access.requireCompany(actor, ROLE_MANAGE);
+        return actor;
+    }
+
+    private Role editable(long actor, long id) {
+        Role role = roles.lockRole(id);
+        if (role.builtin() || role.isSys() || ADMIN_CODE.equals(role.code())) {
+            throw ApiErrors.conflict("内置角色和系统预置角色由系统维护");
+        }
+        access.requireDelegable(actor, roles.findRolePermissions(id));
+        return role;
+    }
+
+    private static RoleType parseType(String value) {
+        try {
+            return RoleType.valueOf(value);
+        } catch (IllegalArgumentException ex) {
+            throw ApiErrors.badRequest("角色类型必须为 STANDARD 或 BUSINESS");
+        }
+    }
+
+    private static long version(String value) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException ex) {
+            throw ApiErrors.badRequest("角色版本无效");
+        }
+    }
+
+    private static String checkedName(String value, String original, int limit) {
+        String name = value.strip();
+        if (value.equals(original) || name.equals(original)) return original;
+        if (name.isEmpty() || name.codePointCount(0, name.length()) > limit) {
+            throw ApiErrors.badRequest("角色名称不能为空且不能超过 " + limit + " 个字");
+        }
+        return name;
+    }
+
+    private static String checkedCode(String value) {
+        String code = value.strip();
+        if (code.isEmpty() || code.codePointCount(0, code.length()) > 64) {
+            throw ApiErrors.badRequest("角色 API 名称不能为空且不能超过 64 个字符");
+        }
+        return code;
     }
 
     // 校验角色查看权限和员工是否存在，再读取该员工的角色分配。

@@ -168,6 +168,7 @@ def verify(url, password):
     assert children(target) == [market, sales] and children(market) == [leaf]
     assert sql(f'SELECT COUNT(*) FROM org_department_follow_up WHERE department_id={target}') == '2'
     assert sql(f'SELECT department_id FROM iam_role WHERE id={role_id}') == str(target)
+    admin(f'roles/{role_id}', 'PATCH', dict(version=role['role']['version'], name='旧版本'), 409)
     assert len(admin(f'employees/{first}/roles')) == 2
     assert len(admin(f'departments/{target}/managers')) == 2
     for emp in (first, second):

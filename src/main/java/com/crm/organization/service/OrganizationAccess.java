@@ -9,12 +9,14 @@ import com.crm.organization.repository.DepartmentRepository.DepartmentLink;
 import com.crm.organization.repository.RoleRepository;
 import com.crm.organization.repository.RoleRepository.GrantScope;
 import org.springframework.stereotype.Component;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Component
@@ -34,8 +36,10 @@ public class OrganizationAccess {
     private final RoleRepository roles;
     private final AccountRepository accounts;
     private final DepartmentRepository departments;
+    private final JdbcClient jdbc;
 
-    OrganizationAccess(RoleRepository roles, AccountRepository accounts, DepartmentRepository departments) {
+    OrganizationAccess(RoleRepository roles, AccountRepository accounts, DepartmentRepository departments, JdbcClient jdbc) {
+        this.jdbc = jdbc;
         this.roles = roles;
         this.accounts = accounts;
         this.departments = departments;
@@ -68,6 +72,63 @@ public class OrganizationAccess {
         }
     }
 
+    // 组织接口也可能改变业务数据的可见范围。新增业务授权与直接配置组使用相同的管理门槛。
+    private void guardGroups(long actor, Set<Long> ids, String condition) {
+        if (ids.isEmpty()) return;
+        boolean affected = jdbc.sql("""
+                SELECT EXISTS(SELECT 1 FROM iam_group_member m
+                    JOIN iam_permission_group g ON g.id=m.group_id AND g.enabled
+                    JOIN iam_group_action a ON a.group_id=g.id
+                    WHERE
+                """ + condition + ")").param("ids", ids).query(Boolean.class).single();
+        if (affected) requireAdministrator(actor);
+    }
+
+    void guardRoles(long actor, Set<Long> roles) {
+        guardGroups(actor, roles, "m.role_id IN (:ids)");
+    }
+
+    void guardDepartments(long actor, Set<Long> additions) {
+        guardGroups(actor, additions, "m.department_id IN (:ids)");
+    }
+
+    void guardEmployeeGroups(long actor, Set<Long> employees, boolean primaryChange) {
+        String scopes = primaryChange ? " AND a.scope_type IN ('DEPARTMENT','DEPARTMENT_TREE')" : "";
+        guardGroups(actor, employees, """
+                (m.employee_id IN (:ids)
+                 OR m.department_id IN (SELECT department_id FROM org_employee_department WHERE employee_id IN (:ids))
+                 OR m.role_id IN (SELECT role_id FROM iam_employee_role WHERE employee_id IN (:ids)))
+                """ + scopes);
+    }
+
+    // 只核对移动后新进入的上级范围，避免不相关的树形授权阻断全公司的部门调整。
+    void guardTreeChange(long actor, Long previous, Long target) {
+        if (target == null || roles.isActiveAdministrator(actor)) return;
+        var parents = new HashMap<Long,Long>();
+        for (var link : departments.findEnabledLinks()) parents.put(link.id(), link.parentId());
+        Set<Long> added = ancestors(target, parents);
+        added.removeAll(ancestors(previous, parents));
+        guardGroups(actor, added, """
+                (a.scope_type='CUSTOM_TREE' AND a.department_id IN (:ids))
+                OR EXISTS(SELECT 1 FROM iam_employee_role r WHERE r.role_id=m.role_id
+                          AND r.scope_type='DEPARTMENT_TREE' AND r.department_id IN (:ids))
+                OR (a.scope_type='DEPARTMENT_TREE' AND EXISTS(
+                    SELECT 1 FROM org_employee_department p
+                    WHERE p.is_primary AND p.department_id IN (:ids)
+                      AND (p.employee_id=m.employee_id OR EXISTS(
+                          SELECT 1 FROM org_employee_department d
+                          WHERE d.employee_id=p.employee_id AND d.department_id=m.department_id)
+                          OR EXISTS(SELECT 1 FROM iam_employee_role r
+                          WHERE r.employee_id=p.employee_id AND r.role_id=m.role_id))))
+                """);
+    }
+
+    private Set<Long> ancestors(Long id, Map<Long,Long> parents) {
+        Set<Long> ids = new HashSet<>();
+        while (id != null && ids.add(id)) id = parents.get(id);
+        return ids;
+    }
+
     void protectLastAdministrator(long employeeId) {
         if (roles.isActiveAdministrator(employeeId) && !roles.hasOtherActiveAdministrator(employeeId)) {
             throw ApiErrors.conflict("必须保留至少一名可登录的超级管理员");
@@ -95,21 +156,26 @@ public class OrganizationAccess {
                 allowed.add(grant.departmentId());
             }
         }
-        if (!trees.isEmpty()) {
-            var children = new HashMap<Long, List<Long>>();
-            for (DepartmentLink row : departments.findEnabledLinks()) {
-                children.computeIfAbsent(row.parentId(), ignored -> new ArrayList<>()).add(row.id());
-            }
-            var visited = new HashSet<Long>();
-            while (!trees.isEmpty()) {
-                long departmentId = trees.remove();
-                if (visited.add(departmentId)) {
-                    trees.addAll(children.getOrDefault(departmentId, List.of()));
-                }
-            }
-            allowed.addAll(visited);
-        }
+        if (!trees.isEmpty()) allowed.addAll(descendants(trees, enabledTree()));
         return new DepartmentScope(false, Set.copyOf(allowed));
     }
 
+    Map<Long,List<Long>> enabledTree() {
+        var children = new HashMap<Long,List<Long>>();
+        var links = departments.findEnabledLinks();
+        for (DepartmentLink row : links) children.put(row.id(), new ArrayList<>());
+        for (DepartmentLink row : links) {
+            if (children.containsKey(row.parentId())) children.get(row.parentId()).add(row.id());
+        }
+        return children;
+    }
+
+    static Set<Long> descendants(ArrayDeque<Long> queue, Map<Long,List<Long>> children) {
+        var visited = new HashSet<Long>();
+        while (!queue.isEmpty()) {
+            long id = queue.remove();
+            if (children.containsKey(id) && visited.add(id)) queue.addAll(children.get(id));
+        }
+        return visited;
+    }
 }

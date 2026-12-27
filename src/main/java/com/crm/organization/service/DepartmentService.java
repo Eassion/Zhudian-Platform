@@ -104,6 +104,7 @@ public class DepartmentService {
             if (old.enabled() && !enabled) throw ApiErrors.conflict("请先预览影响，再通过停用操作确认");
             boolean moved = !Objects.equals(input.parentId(), old.parentId());
             if (input.parentId() != null && (enabled || moved)) requireEnabled(input.parentId());
+            if (enabled && (moved || !old.enabled())) access.guardTreeChange(actor, old.enabled() ? old.parentId() : null, input.parentId());
             HierarchyChecks.checkHierarchy(id, input.parentId(), parent -> requireDepartment(parent).parentId());
             String code = input.code() == null || input.code().isBlank() ? old.code() : input.code().strip();
             int order = input.sortOrder() != null ? input.sortOrder() : moved ? nextOrder(input.parentId()) : old.sortOrder();

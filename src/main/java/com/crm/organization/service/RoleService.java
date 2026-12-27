@@ -92,6 +92,7 @@ public class RoleService {
             access.requireDelegable(actor, roles.findRolePermissions(id));
             validatePermissions(actor, input.permissionCodes());
             boolean enabled = input.enabled() == null ? role.enabled() : input.enabled();
+            if (enabled && !role.enabled()) access.guardRoles(actor, Set.of(id));
             roles.updateRole(id, input.name().trim(), input.description(), enabled, actor);
             savePermissions(id, input.permissionCodes());
             return detail(id);
@@ -138,6 +139,7 @@ public class RoleService {
             throw ApiErrors.conflict("只可为在职员工分配已启用的角色");
         }
         validateGrant(input, role);
+        access.guardRoles(actor, Set.of(role.id()));
         access.requireDelegable(actor, roles.findRolePermissions(role.id()));
         if (role.builtin()) {
             access.requireAdministrator(actor);

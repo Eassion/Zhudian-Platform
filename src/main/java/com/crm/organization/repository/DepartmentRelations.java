@@ -11,10 +11,11 @@ public class DepartmentRelations {
     public record Member(long employee, long department, boolean primary, boolean active) {}
     public record Link(long department, long employee) {}
     public record Grant(long id, long department, long employee, long role, String scope) {}
+    public record GroupLink(long groupId, long departmentId, String objectCode, String actionCode, String scopeType) {}
     public record Snapshot(List<Member> members, List<Link> managers, List<Link> followers,
-                           List<Long> roles, List<Grant> grants) {
+                           List<Long> roles, List<Grant> grants, List<GroupLink> groups) {
         public static Snapshot empty() {
-            return new Snapshot(List.of(), List.of(), List.of(), List.of(), List.of());
+            return new Snapshot(List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
         }
     }
 
@@ -46,7 +47,14 @@ public class DepartmentRelations {
                 WHERE department_id IN (:ids) ORDER BY id
                 """).param("ids", ids).query((r,i) -> new Grant(r.getLong(1),r.getLong(2),
                         r.getLong(3),r.getLong(4),r.getString(5))).list();
-        return new Snapshot(members, managers, followers, roles, grants);
+        var groups = jdbc.sql("""
+                SELECT group_id,department_id,NULL AS object_code,NULL AS action_code,NULL AS scope_type
+                FROM iam_group_member WHERE department_id IN (:ids)
+                UNION ALL
+                SELECT group_id,department_id,object_code,action_code,scope_type FROM iam_group_action
+                WHERE department_id IN (:ids) ORDER BY group_id,department_id,object_code,action_code,scope_type
+                """).param("ids", ids).query(GroupLink.class).list();
+        return new Snapshot(members, managers, followers, roles, grants, groups);
     }
 
     public void moveChild(long id, long parent, int order, long actor) {
@@ -88,6 +96,19 @@ public class DepartmentRelations {
                 WHERE s.department_id=? AND t.department_id=?
                 """).params(source, target).update();
         jdbc.sql("UPDATE iam_employee_role SET department_id=? WHERE department_id=?").params(target, source).update();
+        // 只移动原部门引用。目标已有完全相同的配置时先消重。
+        jdbc.sql("""
+                DELETE s FROM iam_group_member s JOIN iam_group_member t ON t.group_id=s.group_id
+                WHERE s.department_id=? AND t.department_id=?
+                """).params(source, target).update();
+        jdbc.sql("""
+                DELETE s FROM iam_group_action s JOIN iam_group_action t
+                  ON t.group_id=s.group_id AND t.object_code=s.object_code
+                 AND t.action_code=s.action_code AND t.scope_type=s.scope_type
+                WHERE s.department_id=? AND t.department_id=?
+                """).params(source, target).update();
+        jdbc.sql("UPDATE iam_group_member SET department_id=? WHERE department_id=?").params(target,source).update();
+        jdbc.sql("UPDATE iam_group_action SET department_id=? WHERE department_id=?").params(target,source).update();
         jdbc.sql("UPDATE org_department SET updated_by=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?")
                 .params(actor, target).update();
     }
@@ -95,6 +116,18 @@ public class DepartmentRelations {
     public void disable(Set<Long> ids, Long receiver, long actor) {
         jdbc.sql("DELETE FROM org_department_manager WHERE department_id IN (:ids)").param("ids", ids).update();
         jdbc.sql("DELETE FROM iam_employee_role WHERE department_id IN (:ids)").param("ids", ids).update();
+        jdbc.sql("DELETE FROM iam_group_member WHERE department_id IN (:ids)").param("ids", ids).update();
+        // 最后一个查看部门被移除时，同对象依赖查看的操作一并撤销。
+        jdbc.sql("""
+                DELETE a FROM iam_group_action a
+                JOIN iam_group_action v ON v.group_id=a.group_id AND v.object_code=a.object_code
+                    AND v.action_code='VIEW' AND v.department_id IN (:ids)
+                LEFT JOIN iam_group_action keep_view ON keep_view.group_id=a.group_id
+                    AND keep_view.object_code=a.object_code AND keep_view.action_code='VIEW'
+                    AND keep_view.department_id NOT IN (:ids)
+                WHERE keep_view.group_id IS NULL AND a.action_code NOT IN ('VIEW','CREATE')
+                """).param("ids", ids).update();
+        jdbc.sql("DELETE FROM iam_group_action WHERE department_id IN (:ids)").param("ids", ids).update();
         if (receiver != null) {
             // 仅转接在职主属员工。先移除其在接收部门的重复兼职，再移动主部门记录。
             jdbc.sql("""

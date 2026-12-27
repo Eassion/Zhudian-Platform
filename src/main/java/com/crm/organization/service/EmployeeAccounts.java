@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Objects;
+import java.util.Set;
 
 import static com.crm.organization.dto.EmployeeRequests.*;
 import static com.crm.organization.model.EmployeeModels.*;
@@ -134,6 +135,9 @@ public class EmployeeAccounts {
         if (old != null && !old.activated && status == AccountStatus.ACTIVE) {
             throw ApiErrors.conflict("尚未激活，不能直接启用");
         }
+        if (old == null || password != null || (status == AccountStatus.ACTIVE && old.status != status)) {
+            access.guardEmployeeGroups(actor, Set.of(id), false);
+        }
         String hash = password == null ? null : passwords.encode(password);
         long accountId;
         if (old == null) {
@@ -157,7 +161,10 @@ public class EmployeeAccounts {
         if (old == null) throw ApiErrors.conflict("该员工尚未开通登录账号");
         AccountStatus target = requested == AccountStatus.ACTIVE && !old.activated ? AccountStatus.PENDING : requested;
         if (old.status == target) return null;
-        if (requested == AccountStatus.ACTIVE) access.requireDelegable(actor, roles.findAssignedPermissions(id));
+        if (requested == AccountStatus.ACTIVE) {
+            access.requireDelegable(actor, roles.findAssignedPermissions(id));
+            access.guardEmployeeGroups(actor, Set.of(id), false);
+        }
         return () -> {
             if (target == AccountStatus.FROZEN) access.protectLastAdministrator(id);
             accounts.update(old.id, old.loginName, null, target);

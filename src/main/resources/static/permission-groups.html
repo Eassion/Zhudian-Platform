@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>标准权限组 · CRM</title>
+<link rel="stylesheet" href="permission-groups.css">
+<script type="module" src="permission-groups.js"></script>
+</head>
+<body>
+<header><b>CRM</b> 组织结构 <span> / </span> 标准权限组 <button id="logout" hidden>退出登录</button></header>
+<div id="message" role="alert" hidden></div>
+<form id="login">
+  <h1>标准权限组</h1>
+  <p>使用超级管理员账号登录</p>
+  <label>账号<input name="username" autocomplete="username" required></label>
+  <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
+  <button class="primary">登录</button>
+</form>
+<main hidden>
+  <aside>
+    <div class="row"><h2>权限组</h2><button id="create" class="primary">＋ 新建</button></div>
+    <div class="row"><input type="search" id="filter" placeholder="搜索组名" aria-label="搜索组名">
+      <select id="state" aria-label="按状态筛选"><option value="">全部</option><option value="true">启用</option><option value="false">停用</option></select>
+    </div>
+    <nav></nav>
+  </aside>
+  <article>
+    <p id="empty">选择左侧权限组，或新建权限组。</p>
+    <section id="editor" hidden>
+      <div class="row"><h1 id="title"></h1><button id="delete" class="danger">删除</button><button id="cancel">取消</button><button id="save" class="primary">保存</button></div>
+      <div class="row"><input id="name" aria-label="权限组名称" maxlength="128" placeholder="输入权限组名称">
+        <label><input type="checkbox" id="enabled"> 启用</label></div>
+      <h2>成员</h2><div id="members"></div>
+      <div class="row"><h2>对象操作</h2><input type="search" id="search" placeholder="筛选已选对象" aria-label="筛选已选对象"><button id="objects">设置授权范围</button></div>
+      <div id="actions"></div>
+      <p id="hint"></p>
+    </section>
+  </article>
+</main>
+<dialog>
+  <h2 id="pickerTitle"></h2>
+  <div id="panes"></div>
+  <footer><button id="close">取消</button><button id="confirm" class="primary">确定</button></footer>
+</dialog>
+</body>
+</html>

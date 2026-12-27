@@ -33,6 +33,7 @@ class SecurityConfig {
         return http.authorizeHttpRequests(requests -> requests
                         .requestMatchers("/error").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/permission-groups.html", "/permission-groups.js", "/permission-groups.css").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/refresh", "/api/auth/logout")
                         .permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/first-login").hasAuthority("FIRST_LOGIN")

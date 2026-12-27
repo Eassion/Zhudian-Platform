@@ -25,7 +25,7 @@ def sql(statement):
     return subprocess.check_output(MYSQL + [DB, '-e', statement], env=ENV, text=True).strip()
 
 
-def request(url, method='GET', body=None, headers=None, client=None, expected=200):
+def request(url, method='GET', body=None, headers=None, client=None, expected=200, response_headers=None):
     client = client or build_opener(ProxyHandler({}))
     data = json.dumps(body).encode() if body is not None else None
     req = Request(url, method=method, data=data, headers={'Content-Type': 'application/json', **(headers or {})})
@@ -35,6 +35,8 @@ def request(url, method='GET', body=None, headers=None, client=None, expected=20
         response = ex
     with response:
         assert response.code == expected, (method, url, response.code, expected)
+        if response_headers is not None:
+            response_headers.update(response.headers)
         raw = response.read()
         return json.loads(raw) if raw else None
 
@@ -64,9 +66,9 @@ def login(url, username, password, expected=200):
     result = request(url + '/auth/login', 'POST', dict(username=username, password=password),
                      {csrf['headerName']: csrf['token']}, client, expected)
     if result:
-        return lambda path, method='GET', body=None, expected=200, headers=None: request(
+        return lambda path, method='GET', body=None, expected=200, headers=None, response_headers=None: request(
             url + '/org/' + path, method, body, {'Authorization': 'Bearer ' + result['accessToken'], **(headers or {})},
-            expected=expected)
+            expected=expected, response_headers=response_headers)
 
 
 @contextmanager
@@ -201,6 +203,9 @@ def verify_business_tables():
         assert result.returncode and f'ERROR {code} ' in result.stderr, (statement, result.stderr)
 
     assert sql("SELECT success FROM flyway_schema_history WHERE version='3'") == '1'
+    assert sql("SELECT success FROM flyway_schema_history WHERE version='4'") == "1"
+    assert sql("SELECT COUNT(*) FROM sys_object WHERE parent_code IS NULL") == "101"
+    assert sql("SELECT COUNT(*) FROM iam_permission_group") == "0"
     assert sql("""SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND LEFT(table_name,4)='crm_' AND column_name='master_id' AND is_nullable='NO'""") == '69'
     sql("""INSERT INTO crm_general_contract (id) VALUES (1),(2);

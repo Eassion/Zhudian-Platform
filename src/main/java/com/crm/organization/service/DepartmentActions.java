@@ -73,12 +73,13 @@ public class DepartmentActions {
         int duplicateGrants = operation == MERGE ? (int) data.grants().stream()
                 .map(GrantKey::new).filter(targetGrants::contains).count() : 0;
         int treeGrants = (int) data.grants().stream().filter(g -> g.scope().equals("DEPARTMENT_TREE")).count();
+        int groupMembers = (int) data.groups().stream().filter(g -> g.actionCode() == null).count();
         return new DepartmentImpact(operation, state.source().name(),
                 state.target() == null ? null : state.target().name(), state.subtree().size(), plan.depth(),
                 (int) data.members().stream().map(Member::employee).distinct().count(), data.members().size(),
                 receivers, duplicates, (int) data.managers().stream().map(Link::employee).distinct().count(),
                 data.followers().size(), data.roles().size(), data.grants().size(), duplicateGrants, treeGrants,
-                state.copyName(),
+                groupMembers, data.groups().size() - groupMembers, state.copyName(),
                 plan.conflicts(), plan.conflicts().isEmpty() ? confirmations.issue(state) : null);
     }
 
@@ -157,6 +158,7 @@ public class DepartmentActions {
             case DELETE -> {
                 if (target != null) throw ApiErrors.badRequest("删除无需指定目标");
                 if (!tree.children(id).isEmpty()) conflicts.add("该部门存在子部门，无法删除");
+                if (!affected.groups().isEmpty()) conflicts.add("请先移除权限组的部门成员及指定范围");
                 if (!affected.members().isEmpty() || !affected.roles().isEmpty() || !affected.grants().isEmpty()) {
                     conflicts.add("请先处理员工任职、所属角色和角色授权");
                 }
@@ -166,7 +168,16 @@ public class DepartmentActions {
                 if (lastOrder(siblings) == Integer.MAX_VALUE) conflicts.add("请先调整目标部门下的排序");
             }
         }
-        if (operation == MERGE || operation == DISABLE) authorizeTransfers(actor, operation, affected);
+        if (operation == MERGE || operation == DISABLE) {
+            authorizeTransfers(actor, operation, affected);
+            if (!affected.groups().isEmpty() || !destination.groups().isEmpty()) access.requireAdministrator(actor);
+            if (target != null && !roles.isActiveAdministrator(actor)) {
+                if (operation == MERGE) access.guardTreeChange(actor, source.parentId(), target.id());
+                var moving = affected.members().stream().filter(m -> m.primary() && m.active())
+                        .map(Member::employee).collect(Collectors.toSet());
+                access.guardEmployeeGroups(actor, moving, true);
+            }
+        }
         State state = new State(actor, operation, source, target, subtree, siblings, affected, destination, copyName);
         return new Plan(state, levels.values().stream().mapToInt(Integer::intValue).max().orElse(1), conflicts);
     }
@@ -182,6 +193,9 @@ public class DepartmentActions {
         if (operation == MERGE && !data.roles().isEmpty()) {
             access.requireCompany(actor, ROLE_MANAGE);
             roleIds.addAll(data.roles());
+        }
+        if (operation == MERGE) {
+            access.guardRoles(actor, data.grants().stream().map(DepartmentRelations.Grant::role).collect(Collectors.toSet()));
         }
         if (!data.grants().isEmpty()) {
             access.requireCompany(actor, ROLE_ASSIGN);

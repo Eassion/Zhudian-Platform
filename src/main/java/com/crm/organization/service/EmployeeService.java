@@ -125,6 +125,10 @@ public class EmployeeService {
         }
         Long oldPrimary = current.stream().filter(Membership::primary).map(Membership::departmentId).findFirst().orElse(null);
         if (desired.equals(currentIds) && Objects.equals(oldPrimary, primary)) return null;
+        var additions = new HashSet<>(desired);
+        additions.removeAll(currentIds);
+        access.guardDepartments(actor, additions);
+        if (primary != null && !primary.equals(oldPrimary)) access.guardEmployeeGroups(actor, Set.of(id), true);
         return () -> {
             for (Membership membership : current) {
                 long departmentId = membership.departmentId();
@@ -229,6 +233,7 @@ public class EmployeeService {
             if (status != EmploymentStatus.ACTIVE && admin) access.protectLastAdministrator(id);
             if (status == EmploymentStatus.ACTIVE && old.employmentStatus() != status) {
                 access.requireDelegable(actor, roles.findAssignedPermissions(id));
+                access.guardEmployeeGroups(actor, Set.of(id), false);
                 jdbc.sql("UPDATE org_employee SET resignation_date=NULL,resignation_reason=NULL WHERE id=?").param(id).update();
             }
             employees.update(profile, actor);

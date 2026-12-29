@@ -20,19 +20,23 @@
 <main hidden>
   <aside>
     <div class="row"><h2>权限组</h2><button id="create" class="primary">＋ 新建</button></div>
-    <div class="row"><input type="search" id="filter" placeholder="搜索组名" aria-label="搜索组名">
+    <div class="row"><input type="search" id="filter" placeholder="搜索名称或编码" aria-label="搜索名称或编码">
       <select id="state" aria-label="按状态筛选"><option value="">全部</option><option value="true">启用</option><option value="false">停用</option></select>
     </div>
+    <button id="matrix">跨组批量授权 / 收回</button>
     <nav></nav>
   </aside>
   <article>
     <p id="empty">选择左侧权限组，或新建权限组。</p>
     <section id="editor" hidden>
-      <div class="row"><h1 id="title"></h1><button id="delete" class="danger">删除</button><button id="cancel">取消</button><button id="save" class="primary">保存</button></div>
+      <div class="row"><h1 id="title"></h1><button id="copy">复制</button><button id="delete" class="danger">删除</button><button id="cancel">取消</button><button id="save" class="primary">保存</button></div>
       <div class="row"><input id="name" aria-label="权限组名称" maxlength="128" placeholder="输入权限组名称">
         <label><input type="checkbox" id="enabled"> 启用</label></div>
+      <div class="row"><label for="code">API 名称</label><input id="code" maxlength="64">
+        <label for="description">描述</label><input id="description" maxlength="500" placeholder="可选"></div>
+      <p id="audit"></p>
       <h2>成员</h2><div id="members"></div>
-      <div class="row"><h2>对象操作</h2><input type="search" id="search" placeholder="筛选已选对象" aria-label="筛选已选对象"><button id="objects">设置授权范围</button></div>
+      <div class="row"><h2>对象操作</h2><input type="search" id="search" placeholder="筛选已选对象" aria-label="筛选已选对象"><button id="bulk">批量设置</button><button id="objects">设置授权范围</button></div>
       <div id="actions"></div>
       <p id="hint"></p>
     </section>
@@ -42,6 +46,17 @@
   <h2 id="pickerTitle"></h2>
   <div id="panes"></div>
   <footer><button id="close">取消</button><button id="confirm" class="primary">确定</button></footer>
+</dialog>
+<dialog id="batch">
+  <div class="row"><h2 id="batchTitle"></h2><button id="batchClose">取消</button></div>
+  <div class="row"><select id="batchObject" aria-label="业务对象"></select>
+    <select id="batchAction" aria-label="操作"></select>
+    <select id="batchOp" aria-label="变更"><option value="GRANT">授权</option><option value="REVOKE">收回</option></select>
+    <select id="batchScope" aria-label="查看范围"></select></div>
+  <p id="batchHint"></p>
+  <label><input type="checkbox" id="batchAll">全选可操作项</label>
+  <div id="batchRows"></div>
+  <footer><button id="apply" class="primary">确定</button></footer>
 </dialog>
 </body>
 </html>

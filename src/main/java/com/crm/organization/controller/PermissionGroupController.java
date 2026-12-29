@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.*;
 import java.net.URI;
 import java.security.Principal;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/org/permission-groups")
@@ -32,6 +33,41 @@ class PermissionGroupController {
     @GetMapping("/objects")
     List<Target> objects(Principal actor) {
         return groups.objects(actor.getName());
+    }
+
+    @GetMapping("/suggested-code")
+    Map<String,String> suggestedCode(Principal actor) {
+        return Map.of("code", groups.suggestedCode(actor.getName()));
+    }
+
+    @GetMapping("/{id}/object-permissions")
+    ResponseEntity<Permissions> permissions(Principal actor, @PathVariable @Positive long id) {
+        return response(groups.permissions(actor.getName(), id));
+    }
+
+    @PutMapping("/{id}/object-permissions")
+    ResponseEntity<Permissions> replace(Principal actor, @PathVariable @Positive long id,
+                                        @RequestHeader(value="If-Match", required=false) String tag,
+                                        @Valid @RequestBody Config input) {
+        return response(groups.replace(actor.getName(), id, tag, input));
+    }
+
+    private ResponseEntity<Permissions> response(Permissions data) {
+        return ResponseEntity.ok().eTag(groups.etag(data.id(), data.version())).body(data);
+    }
+
+    @GetMapping("/object-permissions/matrix")
+    Page<MatrixRow> matrix(Principal actor, @RequestParam @NotBlank String objectCode,
+                           @RequestParam @NotBlank String actionCode,
+                           @RequestParam(defaultValue="0") @Min(0) int page,
+                           @RequestParam(defaultValue="20") @Min(1) @Max(100) int size) {
+        return groups.matrix(actor.getName(), objectCode, actionCode, page, size);
+    }
+
+    @PostMapping("/object-permissions/batch")
+    ResponseEntity<Void> batch(Principal actor, @Valid @RequestBody Batch input) {
+        groups.batch(actor.getName(), input);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{id}")
@@ -61,6 +97,6 @@ class PermissionGroupController {
     private ResponseEntity<Detail> response(Detail detail, boolean created) {
         var builder = created ? ResponseEntity.created(URI.create("/api/org/permission-groups/" + detail.id()))
                               : ResponseEntity.ok();
-        return builder.eTag(groups.etag(detail)).body(detail);
+        return builder.eTag(groups.etag(detail.id(), detail.version())).body(detail);
     }
 }

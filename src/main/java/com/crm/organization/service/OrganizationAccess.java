@@ -79,6 +79,7 @@ public class OrganizationAccess {
                 SELECT EXISTS(SELECT 1 FROM iam_group_member m
                     JOIN iam_permission_group g ON g.id=m.group_id AND g.enabled
                     JOIN iam_group_action a ON a.group_id=g.id
+                    JOIN iam_group_object o ON o.group_id=g.id AND o.object_code=a.object_code
                     WHERE
                 """ + condition + ")").param("ids", ids).query(Boolean.class).single();
         if (affected) requireAdministrator(actor);
@@ -93,7 +94,7 @@ public class OrganizationAccess {
     }
 
     void guardEmployeeGroups(long actor, Set<Long> employees, boolean primaryChange) {
-        String scopes = primaryChange ? " AND a.scope_type IN ('DEPARTMENT','DEPARTMENT_TREE')" : "";
+        String scopes = primaryChange ? " AND COALESCE(a.scope_type,o.scope_type) IN ('DEPARTMENT','DEPARTMENT_TREE')" : "";
         guardGroups(actor, employees, """
                 (m.employee_id IN (:ids)
                  OR m.department_id IN (SELECT department_id FROM org_employee_department WHERE employee_id IN (:ids))
@@ -109,10 +110,10 @@ public class OrganizationAccess {
         Set<Long> added = ancestors(target, parents);
         added.removeAll(ancestors(previous, parents));
         guardGroups(actor, added, """
-                (a.scope_type='CUSTOM_TREE' AND a.department_id IN (:ids))
+                (COALESCE(a.scope_type,o.scope_type)='CUSTOM_TREE' AND a.department_id IN (:ids))
                 OR EXISTS(SELECT 1 FROM iam_employee_role r WHERE r.role_id=m.role_id
                           AND r.scope_type='DEPARTMENT_TREE' AND r.department_id IN (:ids))
-                OR (a.scope_type='DEPARTMENT_TREE' AND EXISTS(
+                OR (COALESCE(a.scope_type,o.scope_type)='DEPARTMENT_TREE' AND EXISTS(
                     SELECT 1 FROM org_employee_department p
                     WHERE p.is_primary AND p.department_id IN (:ids)
                       AND (p.employee_id=m.employee_id OR EXISTS(

@@ -1,8 +1,12 @@
 package com.crm.organization.dto;
 
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
 
@@ -14,20 +18,48 @@ public final class PermissionGroups {
                           @NotNull Set<@NotNull @Positive Long> roleIds) {}
 
     public enum Scope { SELF, DEPARTMENT, DEPARTMENT_TREE, COMPANY, CUSTOM, CUSTOM_TREE }
+    public static final List<Scope> SCOPES = List.of(Scope.SELF, Scope.DEPARTMENT, Scope.DEPARTMENT_TREE, Scope.COMPANY);
+    public enum ScopeKind { VIEW, INDEPENDENT, NONE }
 
     public record Action(@NotBlank String objectCode, @NotBlank String actionCode,
-                         @NotNull Scope scopeType, @NotNull Set<@NotNull @Positive Long> departmentIds) {}
-
-    public record Input(@NotBlank @Size(max=128) String name, @NotNull Boolean enabled,
-                        @NotNull @Valid Members members, @NotNull List<@NotNull @Valid Action> actions) {
-        public Input {
-            if (name != null) name = name.strip();
+                         Scope scopeType, Set<@NotNull @Positive Long> departmentIds) {
+        public Action {
+            if (departmentIds == null) departmentIds = Set.of();
         }
     }
 
-    public record Summary(long id, String name, boolean enabled, int memberCount, int objectCount) {}
-    public record Target(String code, String name, List<String> actions) {}
+    public static final class Input {
+        @NotBlank @Size(max=128) public String name;
+        @Pattern(regexp="[a-zA-Z][a-zA-Z0-9_]{0,63}") public String code;
+        @Size(max=500) public String description;
+        @Positive public Long copyFromGroupId;
+        @JsonSetter(nulls=Nulls.FAIL) public Boolean enabled;
+        @JsonSetter(nulls=Nulls.FAIL) @Valid public Members members;
+        @JsonSetter(nulls=Nulls.FAIL) public Set<@NotBlank String> objectCodes;
+        @JsonSetter(nulls=Nulls.FAIL) public List<@NotNull @Valid Action> actions;
+
+        @JsonAnySetter
+        public void rejectUnknown(String key, Object value) {
+            throw new IllegalArgumentException("不支持的权限组字段");
+        }
+    }
+
+    public record Config(@NotNull Set<@NotBlank String> objectCodes, @NotNull List<@NotNull @Valid Action> actions) {}
+    public record State(String objectCode, String actionCode, boolean checked, boolean locked) {}
+    public record Permissions(long id, long version, Set<String> objectCodes, List<Action> actions, List<State> states) {}
+    public enum Operation { GRANT, REVOKE }
+    public record Version(@Positive long id, @Positive long version) {}
+    public record Batch(@NotNull Operation operation, @NotBlank String objectCode, @NotEmpty Set<@NotBlank String> actionCodes,
+                        Scope scopeType, @NotEmpty @Size(max=100) List<@NotNull @Valid Version> groups) {}
+    public record MatrixRow(long id, String name, boolean enabled, long version, boolean checked, boolean locked, Scope scopeType) {}
+    public record Summary(long id, String code, String name, boolean enabled, int memberCount, int objectCount) {}
+    public record Permission(String actionCode, String actionName, int sortOrder, ScopeKind scopeKind,
+                             List<Scope> scopeOptions, boolean supportBatch, boolean enabled) {}
+    public record Target(String code, String name, List<String> actions, List<Permission> permissions) {}
     public record Ref(String type, long id, String name, boolean active) {}
-    public record Detail(long id, String name, boolean enabled, Members members, List<Action> actions,
-                         List<Ref> references) {}
+    public record Detail(long id, String code, String name, String description, boolean enabled,
+                         Long createdBy, LocalDateTime createdAt, Long updatedBy, LocalDateTime updatedAt, long version,
+                         Members members, Set<String> objectCodes, List<Action> actions, List<Ref> references) {
+        public Config config() { return new Config(objectCodes, actions); }
+    }
 }

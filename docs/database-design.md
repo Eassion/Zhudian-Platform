@@ -1,6 +1,6 @@
 # CRM 数据库表设计
 
-业务对象的标准授权方案见[标准权限组数据库设计](business-permissions.md)。Flyway V4 自动初始化四张表和业务对象目录。
+业务对象的标准授权方案见[标准权限组数据库设计](business-permissions.md)。Flyway V4 初始化对象目录和标准权限组，V6 新增操作目录和已选对象表。
 
 依据 [MySQL 8.4 业务表迁移脚本](../src/main/resources/db/migration) 整理，本文涵盖组织与系统模块的 19 张表的 145 个字段，以及 1 个视图的 3 个输出字段。V3 新增的 170 张表另见[业务表索引](business-tables.md)。
 

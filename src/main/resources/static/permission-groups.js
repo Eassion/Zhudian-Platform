@@ -1,7 +1,7 @@
 const $ = selector => document.querySelector(selector)
 const root = '/api/org/permission-groups'
 const types = {employeeIds:'员工', departmentIds:'部门', roleIds:'角色'}
-const verbs = {VIEW:'查看', EDIT:'编辑'}
+const verbs = {}
 const scopes = {SELF:'仅本人', DEPARTMENT:'本部门', DEPARTMENT_TREE:'本部门及下级',
   COMPANY:'全企业', CUSTOM:'指定部门', CUSTOM_TREE:'指定部门及下级'}
 let token, original, draft, current, etag, groups, objects, options, refreshing
@@ -58,11 +58,12 @@ async function allPages(path) {
 }
 
 async function start() {
-  objects = (await api(root+'/objects')).data.map(o=>({...o,id:o.code,disabled:!o.actions.length}))
+  objects = (await api(root+'/objects')).data.map(o=>({...o,id:o.code}))
+  for (const o of objects) for (const p of o.permissions) verbs[p.actionCode]=p.actionName
   groups = await allPages(root)
   options = {
     departmentIds:(await api('/api/org/departments?enabled=true')).data,
-    roleIds:(await api('/api/org/roles')).data.filter(r=>r.enabled && !r.builtin),
+    roleIds:(await api('/api/org/roles?roleType=STANDARD')).data.filter(r=>r.enabled && !r.builtin),
     employeeIds:(await allPages('/api/org/employees?status=ACTIVE')).map(e=>({id:e.id,name:e.name+' · '+e.employeeNo}))
   }
   $('#login').hidden = true
@@ -84,7 +85,7 @@ $('#logout').onclick = task(async()=>{
 })
 
 function renderList() {
-  const rows = groups.filter(g=>g.name.includes($('#filter').value.trim()) &&
+  const rows = groups.filter(g=>(g.name+' '+g.code).includes($('#filter').value.trim()) &&
     (!$('#state').value || String(g.enabled)===$('#state').value))
   $('nav').replaceChildren(...rows.map(g=>{
     const entry = button(g.name, task(()=>openGroup(g.id)))
@@ -111,15 +112,21 @@ async function openGroup(id) {
         options[key].push({id:ref.id, name:ref.name, disabled:!ref.active})
     }
   }
+  const code = data?.code ?? (await api(root+'/suggested-code')).data.code
   current = id
-  original = {name:data?.name??'',enabled:data?.enabled??false,
+  original = {code,description:data?.description??'',name:data?.name??'',enabled:data?.enabled??false,
     members:data?.members??{employeeIds:[],departmentIds:[],roleIds:[]},actions:data?.actions??[],
-    selected:[...new Set(data?.actions.map(a=>a.objectCode))]}
+    selected:data?.objectCodes??[]}
   draft = structuredClone(original)
   $('#name').value = draft.name
+  $('#code').value = code
+  $('#code').readOnly = !!id
+  $('#description').value = draft.description
+  $('#audit').textContent = id ? '版本 '+data.version+'　创建人 '+(data.createdBy??'—')+' · '+data.createdAt.replace('T',' ').slice(0,16)
+    +'　修改人 '+(data.updatedBy??'—')+' · '+data.updatedAt.replace('T',' ').slice(0,16) : ''
   $('#enabled').checked = draft.enabled
   $('#title').textContent = draft.name || '新建权限组'
-  $('#delete').hidden = !id
+  $('#copy').hidden = $('#delete').hidden = !id
   $('#search').value = ''
   $('#empty').hidden = true
   $('#editor').hidden = false
@@ -127,6 +134,18 @@ async function openGroup(id) {
   render()
 }
 $('#create').onclick = task(()=>openGroup(null))
+$('#code').oninput = e=>draft.code=e.target.value
+$('#description').oninput = e=>draft.description=e.target.value
+$('#copy').onclick = task(async()=>{
+  if (!discard()) return
+  const name = prompt('复制已保存的对象权限，副本默认停用且不含成员。请输入新组名', original.name+'副本')?.trim()
+  if (!name) return
+  const {data} = await api(root,'POST',{name,copyFromGroupId:current})
+  original=draft
+  groups=await allPages(root)
+  await openGroup(data.id)
+  message('已复制，请配置成员后启用。',true)
+})
 $('#name').oninput = e=>draft.name=e.target.value
 $('#enabled').onchange = e=>draft.enabled=e.target.checked
 $('#cancel').onclick = task(async()=>{
@@ -192,7 +211,7 @@ const labels = (key,ids)=>ids.map(id=>{
   const o = options[key].find(x=>x.id===id)
   return (o?.name??id)+(o?.disabled?'（已失效）':'')
 }).join('、')
-const range = a=>a ? (scopes[a.scopeType]||'请选择范围')+' '+labels('departmentIds',a.departmentIds) : '未授权'
+const range = a=>a ? (scopes[a.scopeType]||(a.actionCode==='VIEW'?'请选择范围':'同查看范围'))+' '+labels('departmentIds',a.departmentIds) : '未授权'
 const rules = code=>draft.actions.filter(a=>a.objectCode===code)
 function render() {
   $('#members').replaceChildren(...Object.entries(types).map(([key,label])=>{
@@ -205,19 +224,23 @@ function render() {
   $('#hint').textContent = (!draft.actions.length || !Object.values(draft.members).some(ids=>ids.length))
     ? '缺少成员或授权，当前没有员工通过该组获得权限。':''
   const opened = new Set([...document.querySelectorAll('details[open]')].map(d=>d.id))
+  $('#bulk').disabled=!draft.selected.some(code=>object(code).actions.length)
   $('#actions').replaceChildren(...draft.selected.map(code=>{
     const target = object(code), actions = rules(code), view = actions.find(a=>a.actionCode==='VIEW')
     const block = node('details','',{id:code,open:opened.has(code)||!actions.length})
     const summary = node('summary',target.name)
     summary.append(node('span', actions.map(a=>verbs[a.actionCode]).join('、')+'　查看范围 · '+range(view)))
     block.append(summary)
-    for (const op of target.actions) {
+    if (!target.actions.length) block.append(node('p','暂未开放操作，可保留对象。'))
+    for (const perm of target.permissions) {
+      const op = perm.actionCode
       const a = actions.find(x=>x.actionCode===op)
+      if (!a && !perm.enabled) continue
       const row = node('div','',{className:'row'})
-      const label = node('label',verbs[op])
-      const check = node('input','',{type:'checkbox',checked:!!a,disabled:op!=='VIEW'&&!view})
+      const label = node('label',perm.actionName)
+      const check = node('input','',{type:'checkbox',checked:!!a,disabled:!a && (!view && op!=='VIEW' || !perm.enabled)})
       check.onchange = ()=>{
-        if (!a) draft.actions.push({objectCode:code,actionCode:op,scopeType:'',departmentIds:[]})
+        if (!a) draft.actions.push({objectCode:code,actionCode:op,scopeType:null,departmentIds:[]})
         else if (op!=='VIEW') draft.actions.splice(draft.actions.indexOf(a),1)
         else if (actions.length===1 || confirm('同时移除该对象的其他操作？'))
           draft.actions=draft.actions.filter(x=>x.objectCode!==code)
@@ -225,20 +248,16 @@ function render() {
       }
       label.prepend(check)
       row.append(label)
-      if (a) {
-        const select = node('select','')
-        select.add(new Option('请选择范围',''))
-        for (const [k,v] of Object.entries(scopes)) select.add(new Option(v,k))
-        select.value=a.scopeType
-        select.onchange=()=>{a.scopeType=select.value;a.departmentIds=[];render()}
-        row.append(select)
-        if (a.scopeType.startsWith('CUSTOM')) row.append(button(labels('departmentIds',a.departmentIds)||'选择范围部门',
-          ()=>pick('指定记录所属部门',options.departmentIds,a.departmentIds,ids=>a.departmentIds=ids)))
-        if (op!=='VIEW' && view?.scopeType) row.append(button('复制查看范围',()=>{
-          a.scopeType=view.scopeType
-          a.departmentIds=[...view.departmentIds]
-          render()
-        }))
+      if (a && perm.scopeKind!=='NONE') {
+        if (a.departmentIds.length || !perm.enabled) row.append(node('span',range(a)+'（仅可保留或撤销）'))
+        else {
+          const select = node('select','',{'ariaLabel':perm.actionName+'范围'})
+          select.add(new Option(op==='VIEW'?'请选择范围':'同查看范围',''))
+          for (const key of perm.scopeOptions) select.add(new Option(scopes[key],key))
+          select.value=a.scopeType??''
+          select.onchange=()=>{a.scopeType=select.value||null;render()}
+          row.append(select)
+        }
       }
       block.append(row)
     }
@@ -252,6 +271,9 @@ $('#search').oninput = ()=>{
 
 function summaryOf(config) {
   const lines = new Map([['组名',config.name],['状态',config.enabled?'启用':'停用']])
+  lines.set('API 名称',config.code)
+  lines.set('描述',config.description)
+  lines.set('对象',config.selected.map(code=>object(code).name).join('、'))
   for (const [key, label] of Object.entries(types)) lines.set(label,labels(key,config.members[key])||'无')
   for (const a of config.actions) lines.set(object(a.objectCode).name+' · '+verbs[a.actionCode],range(a))
   return lines
@@ -259,15 +281,17 @@ function summaryOf(config) {
 $('#save').onclick = task(async()=>{
   const {selected,...body} = draft
   if (!body.name.trim()) throw Error('请填写组名')
-  for (const code of selected) {
-    if (!rules(code).length || rules(code).some(a=>!a.scopeType || (a.scopeType.startsWith('CUSTOM')&&!a.departmentIds.length)))
-      throw Error('请完善「'+object(code).name+'」的操作及范围')
-  }
+  if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(body.code)) throw Error('API 名称须以字母开头，限字母、数字、下划线')
+  for (const a of draft.actions) if (a.actionCode==='VIEW' && !a.scopeType)
+    throw Error('请选择「'+object(a.objectCode).name+'」的查看范围')
   const before = summaryOf(original), after = summaryOf(draft)
   const diff = [...new Set([...before.keys(),...after.keys()])].filter(k=>before.get(k)!==after.get(k))
     .map(k=>k+'：'+(before.get(k)||'无')+' → '+(after.get(k)||'无'))
   if (!confirm(['确认保存权限组？',...diff].join('\n'))) return
-  const {data} = await api(current?root+'/'+current:root,current?'PUT':'POST',body)
+  const config = {objectCodes:selected, actions:body.actions}
+  const onlyPermissions = current && ['name','enabled','description','members'].every(k=>JSON.stringify(original[k])===JSON.stringify(draft[k]))
+  const path = current ? root+'/'+current+(onlyPermissions?'/object-permissions':'') : root
+  const {data} = await api(path,current?'PUT':'POST',onlyPermissions ? config : {...body,objectCodes:selected})
   original=draft
   groups=await allPages(root)
   await openGroup(data.id)
@@ -283,3 +307,88 @@ $('#delete').onclick = task(async()=>{
   $('#empty').hidden=false
   renderList()
 })
+
+// 单组按对象修改草稿，跨组按版本提交。两种模式都保留已有授权的范围。
+$('#batchClose').onclick = ()=>$('#batch').close()
+$('#matrix').onclick = task(()=>batchDialog(true))
+$('#bulk').onclick = task(()=>batchDialog(false))
+async function batchDialog(cross) {
+  if (cross && JSON.stringify(original)!==JSON.stringify(draft)) throw Error('请先保存或取消当前编辑')
+  const targets = objects.filter(o=>cross || draft.selected.includes(o.code))
+  const source = $('#batchObject'), action = $('#batchAction'), op = $('#batchOp'), scope = $('#batchScope')
+  const rows = $('#batchRows'), all = $('#batchAll'), apply = $('#apply')
+  const eligible = o=>o.permissions.filter(p=>p.enabled && p.supportBatch)
+  $('#batchTitle').textContent = cross?'跨组批量授权 / 收回':'批量设置对象操作'
+  source.hidden = !cross
+  source.replaceChildren(...targets.filter(o=>eligible(o).length).map(o=>new Option(o.name,o.code)))
+  if (!source.value) throw Error('没有支持批量操作的对象')
+  op.value='GRANT'
+  let items
+  function draw() {
+    const grant=op.value==='GRANT', view=action.value==='VIEW'
+    scope.hidden=!(grant && view)
+    $('#batchHint').textContent = grant ? (view?'仅为新增的查看权限设置范围，保留已有范围。':'请先授权查看。新增编辑默认跟随查看范围。')
+      : view?'收回查看会同时移除依赖它的操作。':'收回编辑，保留查看。'
+    all.checked=false
+    rows.replaceChildren(...items.map(item=>{
+      const label=node('label','')
+      const check=node('input','',{type:'checkbox',disabled:item.checked===grant || grant && item.locked})
+      item.check=check
+      label.append(check,node('span',item.name),node('small',item.checked?'已授权 · '+(scopes[item.scopeType]??'同查看范围'):item.locked?'需先授权查看':'未授权'))
+      return label
+    }))
+  }
+  async function reload() {
+    if (cross) {
+      apply.disabled=true
+      rows.replaceChildren()
+      items = await allPages(root+'/object-permissions/matrix?'+new URLSearchParams({objectCode:source.value,actionCode:action.value}))
+      apply.disabled=false
+    } else {
+      items = targets.filter(o=>eligible(o).some(p=>p.actionCode===action.value)).map(o=>{
+        const actions=rules(o.code), a=actions.find(x=>x.actionCode===action.value)
+        return {name:o.name,code:o.code,checked:!!a,scopeType:a?.scopeType,
+          locked:action.value!=='VIEW'&&!actions.some(x=>x.actionCode==='VIEW')}
+      })
+    }
+    draw()
+  }
+  async function choose() {
+    const perms=(cross?[object(source.value)]:targets).flatMap(eligible)
+    action.replaceChildren(...[...new Set(perms.map(p=>p.actionCode))].map(k=>new Option(verbs[k],k)))
+    const view=perms.find(p=>p.scopeKind==='VIEW')
+    scope.replaceChildren(new Option('请选择查看范围',''),...(view?.scopeOptions??[]).map(k=>new Option(scopes[k],k)))
+    await reload()
+  }
+  source.onchange=task(choose)
+  action.onchange=task(reload)
+  op.onchange=draw
+  all.onchange=()=>items.forEach(i=>{ if (!i.check.disabled) i.check.checked=all.checked })
+  apply.onclick=task(async()=>{
+    const selected=items.filter(i=>i.check.checked), grant=op.value==='GRANT'
+    if (!selected.length || cross && selected.length>100) return alert('请选择可操作项，跨组操作一次最多 100 组。')
+    if (!scope.hidden && !scope.value) return alert('请选择查看范围')
+    const confirmText=(grant?'授权':'收回')+'「'+verbs[action.value]+'」'+(scope.hidden?'':' · '+scopes[scope.value])
+    if (!confirm(confirmText+'？\n'+$('#batchHint').textContent+'\n'+selected.map(i=>i.name).join('、'))) return
+    const scopeType=scope.hidden?null:scope.value
+    if (cross) {
+      $('#batch').close()
+      await api(root+'/object-permissions/batch','POST',{operation:op.value,objectCode:source.value,
+        actionCodes:[action.value],scopeType,groups:selected.map(({id,version})=>({id,version}))})
+      groups=await allPages(root)
+      original=draft
+      if (current) await openGroup(current)
+      else renderList()
+      message('已更新 '+selected.length+' 个权限组',true)
+    } else {
+      for (const {code} of selected) {
+        if (grant) draft.actions.push({objectCode:code,actionCode:action.value,scopeType,departmentIds:[]})
+        else draft.actions=draft.actions.filter(a=>a.objectCode!==code || action.value!=='VIEW' && a.actionCode!==action.value)
+      }
+      $('#batch').close()
+      render()
+    }
+  })
+  await choose()
+  $('#batch').showModal()
+}

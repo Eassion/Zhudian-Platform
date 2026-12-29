@@ -175,7 +175,7 @@ def verify(url, other, password):
 
     sql(f"""INSERT INTO iam_employee_role(employee_id,role_id,scope_type) VALUES({employee},{rid},'COMPANY');
             INSERT INTO crm_project_member(master_id,business_roles_bm_id) VALUES(1,{rid});
-            INSERT INTO iam_permission_group(name,enabled) VALUES('停用组',0);
+            INSERT INTO iam_permission_group(code,name,enabled) VALUES('inactive','停用组',0);
             INSERT INTO iam_group_member(group_id,role_id) VALUES(LAST_INSERT_ID(),{rid});
             INSERT INTO iam_role_follow_up(role_id,follower_id) VALUES({rid},{employee})""")
     admin(path, 'PATCH', dict(name='已分配角色', version='4'))

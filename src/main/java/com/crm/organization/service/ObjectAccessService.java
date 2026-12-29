@@ -9,6 +9,8 @@ import org.springframework.stereotype.Service;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import static com.crm.organization.mapper.RoleMapper.EFFECTIVE_TYPE;
+
 @Service
 public class ObjectAccessService {
     public static final String CONTRACT = "expContract3X", PAYMENT = "paymentApp3X";
@@ -54,13 +56,18 @@ public class ObjectAccessService {
         // 直接成员和部门成员都没有额外上限。角色的每次授予必须分别保留其授权范围。
         var grants = jdbc.sql("""
                 SELECT DISTINCT g.id AS group_id,er.id AS grant_id,er.scope_type AS limit_type,
-                       er.department_id AS limit_dept,a.action_code,a.scope_type,a.department_id
+                       er.department_id AS limit_dept,a.action_code,
+                       IF(a.action_code='VIEW',o.scope_type,a.scope_type) AS scope_type,a.department_id
                 FROM iam_permission_group g
                 JOIN iam_group_action a ON a.group_id=g.id AND a.object_code=:object
+                JOIN iam_group_object o ON o.group_id=g.id AND o.object_code=a.object_code
+                JOIN sys_object_action p ON p.object_code=a.object_code AND p.action_code=a.action_code AND p.enabled
                 JOIN iam_group_member m ON m.group_id=g.id
                 LEFT JOIN org_employee_department ed ON ed.department_id=m.department_id AND ed.employee_id=:actor
                 LEFT JOIN org_department d ON d.id=ed.department_id AND d.enabled
                 LEFT JOIN iam_role r ON r.id=m.role_id AND r.enabled AND NOT r.is_builtin
+                    AND (""" + EFFECTIVE_TYPE + """
+                    )=1
                 LEFT JOIN iam_employee_role er ON er.role_id=r.id AND er.employee_id=:actor
                 LEFT JOIN org_department rd ON rd.id=er.department_id AND rd.enabled
                 WHERE g.enabled AND (m.employee_id=:actor OR d.id IS NOT NULL
@@ -76,6 +83,12 @@ public class ObjectAccessService {
             Source source = entry.getKey();
             var limits = new HashMap<String,Set<String>>();
             for (var row : entry.getValue()) {
+                if (row.scopeType == null) {
+                    // 继承操作在下方与同一来源的查看范围求交。缺失查看范围不产生授权。
+                    if (!row.actionCode.equals("VIEW"))
+                        limits.computeIfAbsent(row.actionCode, k -> new LinkedHashSet<>()).add("TRUE");
+                    continue;
+                }
                 Long root = switch (row.scopeType) {
                     case DEPARTMENT, DEPARTMENT_TREE -> primary;
                     default -> row.departmentId;

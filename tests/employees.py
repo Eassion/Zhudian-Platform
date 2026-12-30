@@ -45,6 +45,8 @@ def verify(url, password):
     pwd = secrets.token_hex(3)
     active = dict(primaryDepartmentId=a, employmentStatus='ACTIVE')
     create('预留', employeeNo='ZD000001')
+    empty_phone, = admin('employees?keyword=ZD000001')['items']
+    assert empty_phone['phone'] is None and not empty_phone['phoneHidden']
     person = dict(name='测试员工', additionalDepartmentIds=[b], phoneHidden=True, employeeType='EXTERNAL',
                   email=' USER@example.com ', phone='13800000000', managerId=1, **active)
     account = dict(loginName='worker', status='ACTIVE', loginMethod='PHONE')
@@ -104,6 +106,7 @@ def verify(url, password):
     print('PASS: configured initial password, first-login restrictions and current employee watermark')
     assert staff(f'employees?departmentId={a}')['total'] == 0
     entry, = staff(f'employees?departmentId={b}')['items']
+    assert entry['phone'] is None and entry['phoneHidden']
     assert entry['primaryDepartment'] is None and entry['managerName'] is None
     assert 'roles' not in entry and 'accountStatus' not in entry and 'account' not in staff(wp)
     for path in ['employees?activated=false', 'employees?roleId=1', 'employees/activation-summary',
@@ -116,7 +119,13 @@ def verify(url, password):
     print('PASS: atomic provisioning, numbering, scoped search, masking, explicit login modes, identity')
 
     x = create('第二位', **active, additionalDepartmentIds=[b], phone='13900000000')['id']
-    assert admin('employees?phone=13900')['items'][0]['phone'] == '139****0000'
+    assert staff('employees?phone=13900')['items'][0]['phone'] == '13900000000'
+    create('同尾号', **active, phone='13900010000')
+    create('短号码', **active, phone='0123456')
+    assert admin('employees?phone=0123456')['items'][0]['phone'] == '0123456'
+    assert staff('employees?phone=0123456')['total'] == 0
+    ordered = admin('employees?phone=13900&sortBy=phone&sortOrder=DESC')['items']
+    assert [e['phone'] for e in ordered] == ['13900010000', '13900000000']
     assert batch('manager', [w, x, x], managerId=1) == dict(total=2, affected=1, unchanged=1)
     batch('manager', [w, x], 400)
     batch('manager', [1], 409, managerId=x)

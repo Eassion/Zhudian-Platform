@@ -123,11 +123,7 @@ public class EmployeeQueries {
                     (SELECT d.name FROM org_employee_department m JOIN org_department d ON d.id=m.department_id
                      WHERE m.employee_id=e.id AND m.is_primary%s)
                     """.formatted(scope.company() ? "" : " AND m.department_id IN (:visible)");
-            case phone -> """
-                    CASE WHEN e.phone_status OR e.phone IS NULL THEN NULL
-                         WHEN CHAR_LENGTH(e.phone)<8 THEN '****'
-                         ELSE CONCAT(LEFT(e.phone,3),'****',RIGHT(e.phone,4)) END
-                    """;
+            case phone -> "IF(e.phone_status,NULL,e.phone)";
             case roles -> """
                     (SELECT r.name FROM iam_employee_role g JOIN iam_role r ON r.id=g.role_id
                      WHERE g.employee_id=e.id ORDER BY r.id LIMIT 1)
@@ -154,11 +150,6 @@ public class EmployeeQueries {
         sql.append(" AND ").append(clause);
     }
 
-    static String maskPhone(String phone) {
-        if (phone == null) return null;
-        return phone.length() < 8 ? "****" : phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4);
-    }
-
     private Map<String, Object> row(ResultSet rs, boolean accounts) throws SQLException {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("id", rs.getLong("id"));
@@ -169,7 +160,7 @@ public class EmployeeQueries {
         item.put("jobTitle", rs.getString("job_title"));
         item.put("employmentStatus", rs.getString("employment_status"));
         item.put("entryDate", rs.getObject("entry_date", LocalDate.class));
-        item.put("phone", maskPhone(rs.getString("phone")));
+        item.put("phone", rs.getString("phone"));
         item.put("phoneHidden", rs.getBoolean("phone_status"));
         item.put("email", rs.getString("email"));
         item.put("employeeType", rs.getBoolean("is_outer") ? "EXTERNAL" : "INTERNAL");

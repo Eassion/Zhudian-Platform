@@ -72,7 +72,7 @@ WHERE config_key = 'security.default_password' AND version = ?;
 
 只有超管能授予或撤销内置角色、维护超管的员工资料和任职、绑定其飞书账号。给在职员工授予超管后，可用 `{"primaryDepartmentId":null,"additionalDepartmentIds":[]}` 清空任职。撤销在职超管前须先安排有效主部门。冻结、停用、离职或撤权若会导致没有可登录的超管，接口返回 409。
 
-运行 `./mvnw verify` 后可用 `python3 -B tests/super_admin.py` 验证旧库升级、超管权限和业务表关系，用 `python3 -B tests/employees.py` 验证员工管理及首次改密，用 `python3 -B tests/departments.py` 验证部门管理、事务回滚和跨实例确认，用 `python3 -B tests/permission_groups.py` 验证标准授权和业务数据范围，用 `python3 -B tests/roles.py` 验证[角色管理](docs/role-api.md)、并发版本检查及引用保护。测试在本机 MySQL 3306 创建并清理独立临时库，使用 `CRM_DB_USER` 和 `CRM_DB_PASSWORD`，需要建库权限。
+运行 `./mvnw verify` 后可用 `python3 -B tests/super_admin.py` 验证旧库升级、超管权限和业务表关系，用 `python3 -B tests/employees.py` 验证员工管理及首次改密，用 `python3 -B tests/objects.py` 验证[对象管理只读查询](doc/员工列表手机号与对象管理只读查询后端设计.md)，用 `python3 -B tests/departments.py` 验证部门管理、事务回滚和跨实例确认，用 `python3 -B tests/permission_groups.py` 验证标准授权和业务数据范围，用 `python3 -B tests/roles.py` 验证[角色管理](docs/role-api.md)、并发版本检查及引用保护。测试在本机 MySQL 3306 创建并清理独立临时库，使用 `CRM_DB_USER` 和 `CRM_DB_PASSWORD`，需要建库权限。
 
 ## 登录与续期
 

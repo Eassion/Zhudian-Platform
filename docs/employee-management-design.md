@@ -71,14 +71,14 @@
 | `accountStatus` | string | 账号状态 `PENDING / ACTIVE / FROZEN / DISABLED` |
 | `activated` | boolean | P1 启用，按是否完成首次激活筛选 |
 | `name`、`jobTitle`、`phone` | string | 姓名、职位、联系电话独立筛选，与其他条件取交集 |
-| `sortBy`、`sortOrder` | string | 支持 `id / employeeNo / name / jobTitle / entryDate / primaryDepartment / phone / roles / activated`，方向 `ASC / DESC`，默认 `id ASC`。部门只按可见的主部门排序，电话只按脱敏结果排序，角色按首个显示的角色名称排序。角色及激活排序分别需要角色及账号读取权限 |
+| `sortBy`、`sortOrder` | string | 支持 `id / employeeNo / name / jobTitle / entryDate / primaryDepartment / phone / roles / activated`，方向 `ASC / DESC`，默认 `id ASC`。部门只按可见的主部门排序，电话按可见号码原值排序，隐藏号码按空值处理，角色按首个显示的角色名称排序。角色及激活排序分别需要角色及账号读取权限 |
 | `page`、`size` | integer | 从 0 开始，默认 0 和 20，每页 1～100 条 |
 
 ```json
 {
   "items": [{
     "id": 101, "employeeNo": "ZD000101", "name": "张三", "jobTitle": "项目经理",
-    "phone": "138****0000", "phoneHidden": false, "email": "employee@example.com",
+    "phone": "13800000000", "phoneHidden": false, "email": "employee@example.com",
     "employeeType": "INTERNAL", "employmentStatus": "ACTIVE",
     "accountStatus": "ACTIVE", "activated": true, "activatedAt": "2026-12-01T09:00:00",
     "managerId": 12, "managerName": "李经理", "entryDate": "2026-12-01",
@@ -93,7 +93,7 @@
 **查询步骤**
 
 1. 计算员工读取范围 V。选中部门时得到部门集合 D，按 `includeChildren` 决定是否包含后代。仅当员工存在一条任职，其部门在 V 与 D 的交集中，才允许命中。交集为空返回空页。全公司范围且未选部门时保留无部门员工。
-2. 在员工查询上使用 `EXISTS` 检查任职和角色。姓名等条件与权限条件一起作用于分页及总数。`phoneHidden=true` 时普通查询返回 `phone=null`，`phone` 筛选和 `keyword` 中的号码匹配都排除此号码。示例的未隐藏号码采用列表掩码，掩码不可回写。
+2. 在员工查询上使用 `EXISTS` 检查任职和角色。姓名等条件与权限条件一起作用于分页及总数。`phoneHidden=true` 时普通查询返回 `phone=null`，`phone` 筛选和 `keyword` 中的号码匹配都排除此号码。未隐藏号码按档案原值返回，掩码不可回写。
 3. 按白名单映射排序列，同值以员工 ID 稳定排序。先分页得到员工 ID，再批量查询本页的任职、上级、账号、角色。角色按 ID 去重，仅返回可见部门和允许披露的摘要，避免逐人加载。
 4. 例如张三主属工程部、兼职设计部，调用者只可查看设计部。按工程部筛选时不得返回张三，按设计部筛选时不得附带工程部名称。局部范围下 `primaryDepartment=null` 也可能表示主部门不可见。
 

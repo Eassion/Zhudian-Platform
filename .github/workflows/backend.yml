@@ -45,6 +45,7 @@ jobs:
           python3 -B tests/super_admin.py
           python3 -B tests/departments.py
           python3 -B tests/employees.py
+          python3 -B tests/objects.py
           python3 -B tests/permission_groups.py
           python3 -B tests/roles.py
       - name: Identify tested JAR

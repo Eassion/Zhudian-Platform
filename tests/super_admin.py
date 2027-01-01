@@ -15,7 +15,8 @@ from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_ope
 
 ROOT = Path(__file__).resolve().parents[1]
 USER = os.getenv('CRM_DB_USER', 'root')
-MYSQL = ['mysql', '-h', '127.0.0.1', '-P', '3306', '-u', USER, '-BN']
+PORT = str(int(os.getenv('CRM_TEST_DB_PORT', '3306')))
+MYSQL = ['mysql', '--default-character-set=utf8mb4', '-h', '127.0.0.1', '-P', PORT, '-u', USER, '-BN']
 DB = 'crm_admin_test_' + secrets.token_hex(8)
 DEFAULT_PASSWORD = secrets.token_urlsafe(24)
 ENV = dict(os.environ, MYSQL_PWD=os.getenv('CRM_DB_PASSWORD', ''))
@@ -74,7 +75,7 @@ def login(url, username, password, expected=200):
 @contextmanager
 def server(home, password=None, *, baseline=False):
     env = dict(ENV, CRM_DB_USER=USER, CRM_SERVER_ADDRESS='127.0.0.1', CRM_SERVER_PORT='0',
-               CRM_DB_URL=f'jdbc:mysql://127.0.0.1:3306/{DB}?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true')
+               CRM_DB_URL=f'jdbc:mysql://127.0.0.1:{PORT}/{DB}?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true')
     env.pop('CRM_INITIAL_ADMIN_PASSWORD', None)
     if baseline:
         env.update(SPRING_FLYWAY_BASELINE_ON_MIGRATE='true', SPRING_FLYWAY_BASELINE_VERSION='1')
@@ -161,10 +162,15 @@ def configure_default_password():
 
 
 def run(home):
-    with server(home) as url:
-        file, = (home / '.crm').glob('initial-admin-*.txt')
-        assert file.stat().st_mode & 0o777 == 0o600
-        password = file.read_text().strip()
+    # Windows lacks POSIX mode bits. Use the supported explicit password path there.
+    password = secrets.token_urlsafe(24) if os.name == 'nt' else None
+    with server(home, password) as url:
+        if password is None:
+            file, = (home / '.crm').glob('initial-admin-*.txt')
+            assert file.stat().st_mode & 0o777 == 0o600
+            password = file.read_text().strip()
+        else:
+            assert not list((home / '.crm').glob('initial-admin-*.txt'))
         assert sql("SELECT COUNT(*) FROM iam_account WHERE password_hash LIKE '{bcrypt}%'") == '1'
         assert sql("SELECT COUNT(*) FROM flyway_schema_history WHERE success AND type='SQL' AND version IN ('1','2')") == '2'
         configure_default_password()
@@ -205,7 +211,9 @@ def verify_business_tables():
     assert sql("SELECT success FROM flyway_schema_history WHERE version='3'") == '1'
     assert sql("SELECT success FROM flyway_schema_history WHERE version='4'") == "1"
     assert sql("SELECT COUNT(*) FROM sys_object WHERE parent_code IS NULL") == "101"
-    assert sql("SELECT COUNT(*) FROM iam_permission_group") == "0"
+    assert sql("SELECT COUNT(*) FROM iam_permission_group WHERE system_key IS NOT NULL") == "6"
+    assert sql("SELECT COUNT(*) FROM iam_group_member") == "0"
+    assert sql("SELECT COUNT(*) FROM iam_group_action") == "341"
     assert sql("""SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND LEFT(table_name,4)='crm_' AND column_name='master_id' AND is_nullable='NO'""") == '69'
     sql("""INSERT INTO crm_general_contract (id) VALUES (1),(2);

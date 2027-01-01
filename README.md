@@ -4,7 +4,7 @@
 
 通过[接口设计索引](docs/api-design.md)可按请求路径查阅登录、员工、账号与飞书、角色授权和部门管理的设计说明、请求示例与验收场景。
 
-启动后可在 [标准权限组](http://127.0.0.1:8080/permission-groups.html) 使用超级管理员账号为员工、部门和标准角色配置对象操作及数据范围。页面由后端直接提供。当前接入支出合同查看和编辑、付款申请列表查看，详见[功能设计与接口](docs/standard-permission-group-design.md)。
+启动后可在 [标准权限组](http://127.0.0.1:8080/permission-groups.html) 使用超级管理员账号为员工、部门和标准角色配置对象操作及数据范围。页面由后端直接提供。当前接入支出合同查看和编辑、付款申请列表查看，详见[业务对象与预置权限组实施设计](doc/业务对象与预置权限组实施设计.md)。V9 以前的写入示例需要补齐对象清单及目录版本。
 
 ## 目录结构
 
@@ -33,7 +33,7 @@ src/main/
 
 先创建空的 MySQL 数据库，配置连接并启动后端。Flyway 自动执行 [迁移脚本](src/main/resources/db/migration)，创建表、视图、触发器、11 个权限点和内置角色 `ORG_ADMIN`。迁移账号需要相应 DDL 和数据读写权限。已有数据且未接入 Flyway 的库，请先按[首次接管说明](ops/README.md#首次接管已有数据库)处理。另见[组织架构表设计](docs/database-design.md)和 [V3 业务表索引](docs/business-tables.md)。
 
-已发布的脚本保持不变。[V6](src/main/java/db/migration/V6__standard_object_permissions.java) 在执行[权限组升级脚本](src/main/resources/db/standard_object_permissions.sql)前检查角色与操作引用。后续变更从 `V7__描述.sql` 开始递增，与对应代码一起提交。启动时 Flyway 校验历史记录并执行待处理的迁移。可用 `SELECT version, type, success FROM flyway_schema_history ORDER BY installed_rank;` 核对结果。
+已发布的脚本保持不变。[V6](src/main/java/db/migration/V6__standard_object_permissions.java) 在执行[权限组升级脚本](src/main/resources/db/standard_object_permissions.sql)前检查角色与操作引用。V7 至 V9 增加图标、预置组和操作目录。后续变更从 `V10__描述.sql` 开始递增，与对应代码一起提交。启动时 Flyway 校验历史记录并执行待处理的迁移。可用 `SELECT version, type, success FROM flyway_schema_history ORDER BY installed_rank;` 核对结果。
 
 ```sh
 export CRM_DB_URL='jdbc:mysql://127.0.0.1:3306/crm?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true'

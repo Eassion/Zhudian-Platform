@@ -61,7 +61,7 @@ record ObjectMetadata(Info info, List<Field> fields, Relations relations) {
                 String[] table = column.tableComment().split(" · ", 3);
                 String type = table.length == 3 ? table[1] : null;
                 info = new Info(entry.code(), entry.name(), type, entry.parentCode(),
-                        null, null, null, null, null, null, null);
+                        null, null, null, null, null, null, null, null);
             }
             String[] parts = column.columnComment().split(" · ", 3);
             boolean matter = entry.code().equals("accountingMatter");

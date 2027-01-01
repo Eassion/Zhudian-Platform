@@ -9,10 +9,11 @@ public final class ObjectCatalog {
     public enum SortBy { name, code }
     public enum Direction { ASC, DESC }
 
-    public record Node(String code, String name, String objectType, String parentCode, List<Node> children) {}
+    public record Node(String code, String name, String objectType, String parentCode, String icon, String iconColor,
+                       Long updatedBy, LocalDateTime updatedAt, List<Node> children) {}
 
     public record Info(String code, String name, String objectType, String parentCode,
-                       String icon, String description, String developmentStatus,
+                       String icon, String iconColor, String description, String developmentStatus,
                        Long createdBy, LocalDateTime createdAt, Long updatedBy, LocalDateTime updatedAt) {}
 
     public record Field(String name, String fieldType, String apiName, String description, Boolean isTitle) {}

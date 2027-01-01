@@ -11,7 +11,6 @@ import org.springframework.stereotype.Repository;
 import java.time.LocalDateTime;
 import java.util.*;
 
-import static com.crm.organization.dto.PermissionGroups.SCOPES;
 import static com.crm.organization.mapper.RoleMapper.EFFECTIVE_TYPE;
 
 @Repository
@@ -28,36 +27,12 @@ public class PermissionGroupRepository {
         String where = " FROM iam_permission_group g WHERE (LOCATE(?,g.name)>0 OR LOCATE(?,g.code)>0) AND (? IS NULL OR g.enabled=?)";
         long total = jdbc.sql("SELECT COUNT(*)" + where).params(keyword, keyword, enabled, enabled).query(Long.class).single();
         var items = jdbc.sql("""
-                SELECT g.id,g.code,g.name,g.enabled,
+                SELECT g.id,g.code,g.name,g.enabled,g.system_key,
                   (SELECT COUNT(*) FROM iam_group_member m WHERE m.group_id=g.id) AS member_count,
                   (SELECT COUNT(*) FROM iam_group_object a WHERE a.group_id=g.id) AS object_count
-                """ + where + " ORDER BY g.id DESC LIMIT ? OFFSET ?")
+                """ + where + " ORDER BY g.sort_order,g.id DESC LIMIT ? OFFSET ?")
                 .params(keyword, keyword, enabled, enabled, size, (long) page * size).query(Summary.class).list();
         return new Page<>(items, total, page, size);
-    }
-
-    public List<Target> objects(Map<String,List<String>> registry) {
-        var catalog = new HashMap<String,List<Permission>>();
-        jdbc.sql("""
-                SELECT object_code,action_code,action_name,sort_order,scope_kind,support_batch,enabled
-                FROM sys_object_action ORDER BY object_code,sort_order,action_code
-                """).query(r -> {
-            String code = r.getString(1), action = r.getString(2);
-            var kind = switch (r.getInt(5)) {
-                case 1 -> ScopeKind.VIEW;
-                case 2 -> ScopeKind.INDEPENDENT;
-                default -> ScopeKind.NONE;
-            };
-            boolean enabled = r.getBoolean(7) && registry.getOrDefault(code, List.of()).contains(action);
-            catalog.computeIfAbsent(code, k -> new ArrayList<>()).add(new Permission(action, r.getString(3),
-                    r.getInt(4), kind, kind == ScopeKind.NONE ? List.of() : SCOPES, r.getBoolean(6), enabled));
-        });
-        return jdbc.sql("SELECT code,name FROM sys_object WHERE parent_code IS NULL ORDER BY name,code")
-                .query((r,i) -> {
-                    var perms = catalog.getOrDefault(r.getString(1), List.of());
-                    return new Target(r.getString(1), r.getString(2),
-                            perms.stream().filter(Permission::enabled).map(Permission::actionCode).toList(), perms);
-                }).list();
     }
 
     public String suggestedCode() {
@@ -67,22 +42,28 @@ public class PermissionGroupRepository {
         return "authGroup" + n;
     }
 
-    public Page<MatrixRow> matrix(String object, String action, int page, int size) {
-        long total = jdbc.sql("SELECT COUNT(*) FROM iam_permission_group").query(Long.class).single();
-        var rows = jdbc.sql("""
-                SELECT g.id,g.name,g.enabled,g.version,a.group_id IS NOT NULL AS checked,
-                       (? NOT IN ('VIEW','CREATE') AND o.scope_type IS NULL) AS locked,
-                       IF(a.action_code='VIEW',o.scope_type,a.scope_type) AS scope_type
-                FROM iam_permission_group g
-                LEFT JOIN iam_group_object o ON o.group_id=g.id AND o.object_code=?
-                LEFT JOIN iam_group_action a ON a.group_id=g.id AND a.object_code=o.object_code AND a.action_code=?
-                GROUP BY g.id,a.group_id,a.action_code,o.scope_type,a.scope_type
-                ORDER BY g.id LIMIT ? OFFSET ?
-                """).params(action, object, action, size, (long)page*size).query(MatrixRow.class).list();
-        return new Page<>(rows, total, page, size);
+    public record Header(long id, String name, boolean enabled, long version, String systemKey) {
+        public boolean managed() { return "SUPER_ADMIN".equals(systemKey); }
     }
 
-    private record Group(String code, String name, String description, boolean enabled, long version,
+    public List<Header> headers(long offset, int size) {
+        return jdbc.sql("SELECT id,name,enabled,version,system_key FROM iam_permission_group ORDER BY id LIMIT ? OFFSET ?")
+                .params(size,offset).query(Header.class).list();
+    }
+
+    public long count() {
+        return jdbc.sql("SELECT COUNT(*) FROM iam_permission_group").query(Long.class).single();
+    }
+
+    public Set<Long> administrators() {
+        return new TreeSet<>(jdbc.sql("""
+                SELECT DISTINCT g.employee_id FROM iam_employee_role g JOIN iam_role r ON r.id=g.role_id
+                WHERE r.code='ORG_ADMIN' AND r.is_builtin AND r.enabled AND g.scope_type='COMPANY'
+                    AND g.department_id IS NULL
+                """).query(Long.class).list());
+    }
+
+    private record Group(String systemKey, String code, String name, String description, boolean enabled, long version,
                          Long createdBy, LocalDateTime createdAt, Long updatedBy, LocalDateTime updatedAt) {}
     private record Rule(String objectCode, String actionCode, Scope scopeType, Long departmentId) {
         Object[] params(long group) {
@@ -92,7 +73,7 @@ public class PermissionGroupRepository {
 
     public Detail get(long id, boolean lock) {
         Group group = jdbc.sql("""
-                SELECT code,name,description,enabled,version,created_by,created_at,updated_by,updated_at
+                SELECT system_key,code,name,description,enabled,version,created_by,created_at,updated_by,updated_at
                 FROM iam_permission_group WHERE id=?
                 """ + (lock ? " FOR UPDATE" : ""))
                 .param(id).query(Group.class).optional().orElseThrow(() -> ApiErrors.notFound("权限组不存在"));
@@ -107,12 +88,12 @@ public class PermissionGroupRepository {
         Config config = configs(Set.of(id), null).get(id);
         return new Detail(id, group.code, group.name, group.description, group.enabled, group.createdBy,
                 group.createdAt, group.updatedBy, group.updatedAt, group.version, members, config.objectCodes(),
-                config.actions(), references(members, config.actions()));
+                config.actions(), references(members, config.actions()), group.systemKey);
     }
 
-    public List<Version> lockVersions(Set<Long> ids) {
-        return jdbc.sql("SELECT id,version FROM iam_permission_group WHERE id IN (:ids) ORDER BY id FOR UPDATE")
-                .param("ids",ids).query(Version.class).list();
+    public List<Header> lockHeaders(Set<Long> ids) {
+        return jdbc.sql("SELECT id,name,enabled,version,system_key FROM iam_permission_group WHERE id IN (:ids) ORDER BY id FOR UPDATE")
+                .param("ids",ids).query(Header.class).list();
     }
 
     // 单组详情读取所有对象，跨组操作只加载所选对象。历史指定部门按操作合并回显。

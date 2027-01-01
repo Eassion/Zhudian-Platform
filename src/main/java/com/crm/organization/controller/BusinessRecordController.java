@@ -40,7 +40,7 @@ class BusinessRecordController {
                     @PathVariable String resource) {
         String object = resource.equals("expense-contracts") ? CONTRACT : PAYMENT;
         Access allowed = access.resolve(actor.getName(), object);
-        String filter = from(allowed, object) + " AND (:q='' OR LOCATE(:q,b.name)>0)";
+        String filter = from(allowed, object, "LIST") + " AND (:q='' OR LOCATE(:q,b.name)>0)";
         long count = jdbc.sql("SELECT COUNT(*)" + filter).params(allowed.params())
                 .param("q", keyword.strip()).query(Long.class).single();
         var items = jdbc.sql(select(allowed) + filter + " ORDER BY b.id DESC LIMIT :size OFFSET :offset")
@@ -55,9 +55,13 @@ class BusinessRecordController {
                 + " COALESCE((" + edit + ") AND NOT COALESCE(b.is_read_only,0),0) AS can_edit";
     }
 
-    private String from(Access allowed, String object) {
-        String table = object.equals(CONTRACT) ? "crm_expense_contract" : "crm_payment_request";
-        return " FROM " + table + " b WHERE " + allowed.require("VIEW");
+    private String from(Access allowed, String object, String action) {
+        String table = switch (object) {
+            case CONTRACT -> "crm_expense_contract";
+            case PAYMENT -> "crm_payment_request";
+            default -> throw ApiErrors.notFound("业务对象不存在");
+        };
+        return " FROM " + table + " b WHERE " + allowed.require(action);
     }
 
     @GetMapping("/expense-contracts/{id}")
@@ -66,7 +70,7 @@ class BusinessRecordController {
     }
 
     private Item contract(Access allowed, long id) {
-        return jdbc.sql(select(allowed) + from(allowed, CONTRACT) + " AND b.id=:id")
+        return jdbc.sql(select(allowed) + from(allowed, CONTRACT, "DETAIL") + " AND b.id=:id")
                 .params(allowed.params()).param("id", id).query(Item.class).optional()
                 .orElseThrow(() -> ApiErrors.notFound("合同不存在或不在可见范围内"));
     }
@@ -78,16 +82,16 @@ class BusinessRecordController {
                 SELECT l.id,l.master_id,l.name,l.specifications,l.unit
                 FROM crm_lease_contract_line l JOIN crm_expense_contract b ON b.id=l.master_id
                 WHERE l.id=:id AND
-                """ + allowed.require("VIEW")).params(allowed.params()).param("id", id)
+                """ + allowed.require("DETAIL")).params(allowed.params()).param("id", id)
                 .query(Line.class).optional().orElseThrow(() -> ApiErrors.notFound("明细不存在或不在可见范围内"));
     }
 
     @PutMapping("/expense-contracts/{id}")
     @Transactional
-    Item rename(Principal actor, @PathVariable @Positive long id, @Valid @RequestBody Rename input) {
+    @ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
+    void rename(Principal actor, @PathVariable @Positive long id, @Valid @RequestBody Rename input) {
         Access allowed = access.resolve(actor.getName(), CONTRACT);
         update(allowed, List.of(new Change(id, input.name())));
-        return contract(allowed, id);
     }
 
     @PutMapping("/expense-contracts/batch")
@@ -106,7 +110,7 @@ class BusinessRecordController {
             if (old != null && !old.equals(name)) throw ApiErrors.badRequest("同一份合同不能提交不同名称");
         }
         // 固定加锁顺序，全部通过后再写入。同值更新也返回成功。
-        var items = jdbc.sql(select(allowed) + from(allowed, CONTRACT) + " AND b.id IN (:ids) ORDER BY b.id FOR UPDATE")
+        var items = jdbc.sql(select(allowed) + from(allowed, CONTRACT, "EDIT") + " AND b.id IN (:ids) ORDER BY b.id FOR UPDATE")
                 .params(allowed.params()).param("ids", names.keySet()).query(Item.class).list();
         if (items.size() != names.size()) throw ApiErrors.notFound("合同不存在或不在可见范围内");
         for (Item item : items) {

@@ -14,6 +14,29 @@ public class ObjectCatalogRepository {
         this.jdbc = jdbc;
     }
 
+    public record Appearance(String code, String name, String parentCode, String icon, String iconColor,
+                             long configVersion, Long updatedBy, java.time.LocalDateTime updatedAt) {}
+    private static final String SETTINGS = """
+            SELECT code,name,parent_code,icon,icon_color,config_version,updated_by,updated_at FROM sys_object
+            """;
+
+    public List<Appearance> appearances() {
+        return jdbc.sql(SETTINGS).query(Appearance.class).list();
+    }
+
+    public Appearance appearance(String code, boolean lock) {
+        return jdbc.sql(SETTINGS+" WHERE code=?"+(lock ? " FOR UPDATE" : "")).param(code)
+                .query(Appearance.class).optional().orElseThrow(() ->
+                    com.crm.common.exception.ApiErrors.notFound("对象不存在"));
+    }
+
+    public void update(String code, String icon, String color, long actor) {
+        jdbc.sql("""
+                UPDATE sys_object SET icon=?,icon_color=?,updated_by=?,updated_at=UTC_TIMESTAMP(6),
+                  config_version=config_version+1 WHERE code=?
+                """).params(icon,color,actor,code).update();
+    }
+
     public record Entry(String code, String name, String tableName, String parentCode) {}
     public record Column(String tableName, String tableComment, String columnName, String columnComment) {}
     public record Reference(String tableName, String columnName, String targetTable, String deleteRule) {}

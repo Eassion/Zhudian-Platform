@@ -4,7 +4,7 @@ const types = {employeeIds:'员工', departmentIds:'部门', roleIds:'角色'}
 const verbs = {}
 const scopes = {SELF:'仅本人', DEPARTMENT:'本部门', DEPARTMENT_TREE:'本部门及下级',
   COMPANY:'全企业', CUSTOM:'指定部门', CUSTOM_TREE:'指定部门及下级'}
-let token, original, draft, current, etag, groups, objects, options, refreshing
+let revision, managed, token, original, draft, current, etag, groups, objects, options, refreshing
 
 function node(tag, text, props={}) {
   return Object.assign(document.createElement(tag), {textContent:text}, props)
@@ -36,7 +36,8 @@ async function auth(path, body) {
 }
 async function api(url, method='GET', body, retry=true) {
   const headers = {Authorization:'Bearer '+token,'Content-Type':'application/json'}
-  if (method==='PUT' || method==='DELETE') headers['If-Match'] = etag
+  if (revision && method!=='GET') headers['X-Object-Catalog-Version']=revision
+  if (method==='PUT' || method==='DELETE' || body?.copyFromGroupId) headers['If-Match'] = etag
   const r = await fetch(url,{method, headers, body:JSON.stringify(body)})
   if (r.status===401 && retry) {
     refreshing ??= auth('refresh').finally(() => refreshing=null)
@@ -46,6 +47,9 @@ async function api(url, method='GET', body, retry=true) {
   const data = await r.json().catch(()=>null)
   if (r.status===412) throw Error('权限组已变化，请取消当前编辑并重新核对。')
   if (!r.ok) throw Error(data?.detail || (r.status===403 ? '需要超级管理员权限' : '请求失败 '+r.status))
+  const version=r.headers.get('X-Object-Catalog-Version')
+  if (version && revision && version!==revision) throw Error('操作目录已变化，请刷新后重新核对。')
+  if (url===root+'/objects') revision=version
   return {data, tag:r.headers.get('ETag')}
 }
 async function allPages(path) {
@@ -126,7 +130,12 @@ async function openGroup(id) {
     +'　修改人 '+(data.updatedBy??'—')+' · '+data.updatedAt.replace('T',' ').slice(0,16) : ''
   $('#enabled').checked = draft.enabled
   $('#title').textContent = draft.name || '新建权限组'
-  $('#copy').hidden = $('#delete').hidden = !id
+  managed = !!data?.managed
+  $('#name').readOnly=!!data?.systemKey
+  $('#copy').hidden = !id || managed
+  $('#delete').hidden = !id || !!data?.systemKey
+  $('#save').hidden = managed
+  for (const key of ['enabled','description','objects']) $('#'+key).disabled=managed
   $('#search').value = ''
   $('#empty').hidden = true
   $('#editor').hidden = false
@@ -212,6 +221,11 @@ const labels = (key,ids)=>ids.map(id=>{
   return (o?.name??id)+(o?.disabled?'（已失效）':'')
 }).join('、')
 const range = a=>a ? (scopes[a.scopeType]||(a.actionCode==='VIEW'?'请选择范围':'同查看范围'))+' '+labels('departmentIds',a.departmentIds) : '未授权'
+const depends = (code,op)=>object(code).permissions.find(p=>p.actionCode===op)?.requiresView
+function revoke(code,op) {
+  draft.actions=draft.actions.filter(a=>a.objectCode!==code ||
+    (a.actionCode!==op && !(op==='VIEW' && depends(code,a.actionCode))))
+}
 const rules = code=>draft.actions.filter(a=>a.objectCode===code)
 function render() {
   $('#members').replaceChildren(...Object.entries(types).map(([key,label])=>{
@@ -224,7 +238,7 @@ function render() {
   $('#hint').textContent = (!draft.actions.length || !Object.values(draft.members).some(ids=>ids.length))
     ? '缺少成员或授权，当前没有员工通过该组获得权限。':''
   const opened = new Set([...document.querySelectorAll('details[open]')].map(d=>d.id))
-  $('#bulk').disabled=!draft.selected.some(code=>object(code).actions.length)
+  $('#bulk').disabled=managed || !draft.selected.some(code=>object(code).actions.length)
   $('#actions').replaceChildren(...draft.selected.map(code=>{
     const target = object(code), actions = rules(code), view = actions.find(a=>a.actionCode==='VIEW')
     const block = node('details','',{id:code,open:opened.has(code)||!actions.length})
@@ -238,18 +252,18 @@ function render() {
       if (!a && !perm.enabled) continue
       const row = node('div','',{className:'row'})
       const label = node('label',perm.actionName)
-      const check = node('input','',{type:'checkbox',checked:!!a,disabled:!a && (!view && op!=='VIEW' || !perm.enabled)})
+      const check = node('input','',{type:'checkbox',checked:!!a,disabled:managed || !a && (!view && perm.requiresView || !perm.enabled)})
       check.onchange = ()=>{
         if (!a) draft.actions.push({objectCode:code,actionCode:op,scopeType:null,departmentIds:[]})
         else if (op!=='VIEW') draft.actions.splice(draft.actions.indexOf(a),1)
-        else if (actions.length===1 || confirm('同时移除该对象的其他操作？'))
-          draft.actions=draft.actions.filter(x=>x.objectCode!==code)
+        else if (!actions.some(x=>depends(code,x.actionCode)) || confirm('同时移除所有依赖查看的操作？')) revoke(code,op)
         render()
       }
       label.prepend(check)
       row.append(label)
       if (a && perm.scopeKind!=='NONE') {
-        if (a.departmentIds.length || !perm.enabled) row.append(node('span',range(a)+'（仅可保留或撤销）'))
+        if (managed) row.append(node('span',range(a)))
+        else if (a.departmentIds.length || !perm.enabled) row.append(node('span',range(a)+'（仅可保留或撤销）'))
         else {
           const select = node('select','',{'ariaLabel':perm.actionName+'范围'})
           select.add(new Option(op==='VIEW'?'请选择范围':'同查看范围',''))
@@ -263,6 +277,10 @@ function render() {
     }
     return block
   }))
+  if (managed) {
+    $('#hint').textContent='系统托管，成员来自内置管理员角色，自动拥有已开放的操作。'
+    for (const b of document.querySelectorAll('#members button')) b.disabled=true
+  }
   $('#search').oninput()
 }
 $('#search').oninput = ()=>{
@@ -327,12 +345,12 @@ async function batchDialog(cross) {
   function draw() {
     const grant=op.value==='GRANT', view=action.value==='VIEW'
     scope.hidden=!(grant && view)
-    $('#batchHint').textContent = grant ? (view?'仅为新增的查看权限设置范围，保留已有范围。':'请先授权查看。新增编辑默认跟随查看范围。')
-      : view?'收回查看会同时移除依赖它的操作。':'收回编辑，保留查看。'
+    $('#batchHint').textContent = grant ? (view?'仅为新增的查看权限设置范围，保留已有范围。':'请先授权查看。新增操作默认跟随查看范围。')
+      : view?'收回查看会同时移除依赖它的操作。':'收回所选操作，保留查看。'
     all.checked=false
     rows.replaceChildren(...items.map(item=>{
       const label=node('label','')
-      const check=node('input','',{type:'checkbox',disabled:item.checked===grant || grant && item.locked})
+      const check=node('input','',{type:'checkbox',disabled:item.managed || item.checked===grant || grant && item.locked})
       item.check=check
       label.append(check,node('span',item.name),node('small',item.checked?'已授权 · '+(scopes[item.scopeType]??'同查看范围'):item.locked?'需先授权查看':'未授权'))
       return label
@@ -348,7 +366,7 @@ async function batchDialog(cross) {
       items = targets.filter(o=>eligible(o).some(p=>p.actionCode===action.value)).map(o=>{
         const actions=rules(o.code), a=actions.find(x=>x.actionCode===action.value)
         return {name:o.name,code:o.code,checked:!!a,scopeType:a?.scopeType,
-          locked:action.value!=='VIEW'&&!actions.some(x=>x.actionCode==='VIEW')}
+          locked:depends(o.code,action.value)&&!actions.some(x=>x.actionCode==='VIEW')}
       })
     }
     draw()
@@ -383,7 +401,7 @@ async function batchDialog(cross) {
     } else {
       for (const {code} of selected) {
         if (grant) draft.actions.push({objectCode:code,actionCode:action.value,scopeType,departmentIds:[]})
-        else draft.actions=draft.actions.filter(a=>a.objectCode!==code || action.value!=='VIEW' && a.actionCode!==action.value)
+        else revoke(code,action.value)
       }
       $('#batch').close()
       render()

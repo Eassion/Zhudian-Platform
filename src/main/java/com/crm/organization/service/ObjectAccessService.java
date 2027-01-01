@@ -14,9 +14,6 @@ import static com.crm.organization.mapper.RoleMapper.EFFECTIVE_TYPE;
 @Service
 public class ObjectAccessService {
     public static final String CONTRACT = "expContract3X", PAYMENT = "paymentApp3X";
-    static final Map<String,List<String>> ACTIONS = Map.of(
-            CONTRACT, List.of("VIEW", "EDIT"), PAYMENT, List.of("VIEW"));
-
     private final OrganizationAccess access;
     private final RoleRepository roles;
     private final JdbcClient jdbc;
@@ -44,8 +41,13 @@ public class ObjectAccessService {
 
     public Access resolve(String login, String object) {
         long employee = access.employeeId(login);
-        var actions = ACTIONS.get(object);
-        if (actions == null) throw ApiErrors.forbidden("未开放此对象");
+        var actions = jdbc.sql("""
+                SELECT p.action_code FROM sys_object_action p JOIN sys_object o ON o.code=p.object_code
+                LEFT JOIN sys_object_action v ON v.object_code=p.object_code AND v.action_code='VIEW'
+                WHERE p.object_code=? AND o.parent_code IS NULL AND p.enabled AND (NOT p.requires_view OR v.enabled)
+                """).param(object).query(String.class).list().stream()
+                .filter(op -> ObjectActionCatalog.supported(object,op)).toList();
+        if (actions.isEmpty()) throw ApiErrors.forbidden("未开放此对象");
         var params = new HashMap<String,Object>();
         params.put("actor", employee);
         var result = new HashMap<String,String>();

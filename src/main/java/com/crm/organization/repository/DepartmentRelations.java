@@ -141,8 +141,9 @@ public class DepartmentRelations {
         jdbc.sql("""
                 DELETE a FROM iam_group_action a JOIN iam_group_object o USING(group_id,object_code)
                 JOIN iam_group_action v ON v.group_id=a.group_id AND v.object_code=a.object_code
+                JOIN sys_object_action p ON p.object_code=a.object_code AND p.action_code=a.action_code
                 WHERE o.scope_type IS NULL AND v.action_code='VIEW' AND v.department_id IN (:ids)
-                    AND a.action_code NOT IN ('VIEW','CREATE')
+                    AND p.requires_view
                 """).param("ids", ids).update();
         jdbc.sql("DELETE FROM iam_group_action WHERE department_id IN (:ids)").param("ids", ids).update();
         if (receiver != null) {

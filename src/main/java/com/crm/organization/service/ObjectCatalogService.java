@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.*;
+import com.crm.organization.repository.ObjectCatalogRepository.Appearance;
 
 @Service
 @Transactional(readOnly = true)
@@ -64,6 +65,8 @@ public class ObjectCatalogService {
         if (sortOrder == Direction.DESC) order = order.reversed();
         order = order.thenComparing(Node::code);
 
+        var styles = new HashMap<String,Appearance>();
+        repository.appearances().forEach(a -> styles.put(a.code(),a));
         var children = new HashMap<String, List<Node>>();
         var roots = new ArrayList<Info>();
         for (var object : catalog.objects.values()) {
@@ -72,7 +75,7 @@ public class ObjectCatalogService {
                 roots.add(info);
             } else {
                 children.computeIfAbsent(info.parentCode(), key -> new ArrayList<>())
-                        .add(new Node(info.code(), info.name(), info.objectType(), info.parentCode(), List.of()));
+                        .add(node(info,styles.get(info.code()),List.of()));
             }
         }
         var result = new ArrayList<Node>();
@@ -81,11 +84,15 @@ public class ObjectCatalogService {
             var matches = children.getOrDefault(root.code(), List.of()).stream()
                     .filter(child -> match || child.name().contains(keyword)).sorted(order).toList();
             if (match || !matches.isEmpty()) {
-                result.add(new Node(root.code(), root.name(), root.objectType(), null, matches));
+                result.add(node(root,styles.get(root.code()),matches));
             }
         }
         result.sort(order);
         return result;
+    }
+
+    private Node node(Info i, Appearance a, List<Node> children) {
+        return new Node(i.code(),i.name(),i.objectType(),i.parentCode(),a.icon(),a.iconColor(),a.updatedBy(),a.updatedAt(),children);
     }
 
     private ObjectMetadata find(String login, String code) {
@@ -95,7 +102,10 @@ public class ObjectCatalogService {
     }
 
     public Info detail(String login, String code) {
-        return find(login, code).info();
+        Info i = find(login,code).info();
+        var a = repository.appearance(code,false);
+        return new Info(i.code(),i.name(),i.objectType(),i.parentCode(),a.icon(),a.iconColor(),i.description(),
+                i.developmentStatus(),i.createdBy(),i.createdAt(),a.updatedBy(),a.updatedAt());
     }
 
     public List<Field> fields(String login, String code) {

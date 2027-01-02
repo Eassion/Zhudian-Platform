@@ -39,20 +39,28 @@ public class ObjectSettingsService {
     }
 
     private static final Set<String> COLORS = Set.of("#13BF83","#1890FF","#FF9138","#FF4D4F","#745BF7");
-    private static final Set<String> LEGACY_ICONS = Arrays.stream("""
-            clipboard-text document folder folder-open folder-with-files file-text book notebook
-            calendar clock alarm bell letter chat-round chat-square phone
-            user users-group-rounded user-id buildings home office-chair shop bag
-            cart box delivery map map-point flag globe compass
-            wallet card dollar banknote bill calculator chart chart-2
-            graph pie-chart diagram-up-round database server monitor laptop printer
-            camera gallery paperclip pen document-text checklist check-circle close-circle
-            settings tools lock lock-unlocked shield star heart
+    // 通用、工程、资金、分析、办公，按前端图标选择器的顺序排列。
+    private static final Set<String> DEFAULT_ICONS = Arrays.stream("""
+            buildings filter magnifier user-rounded palette case structure file-text file-user target
+            ruler-cross-pen folder-tree user-id layers box shield-check users-group-rounded
+
+            buildings-2 signpost-2 crown house city toolbox settings sledgehammer ruler-angular
+            users-group-two-rounded streets-map-point delivery garage paint-roller container
+            archive-down archive-up
+
+            card card-receive card-send bill-check bill-list bill hand-money wallet-money wad-of-money
+            safe-square calculator
+
+            pie-chart-2 database presentation-graph chart-square graph-new-up file-chart
+            file-spreadsheet file-search chart-2
+
+            clipboard-text clipboard-check calendar-date folder-open file-pen chat-round-dots flag-2
+            map-point-wave bell-bing
             """.strip().split("\\s+"))
             .map(name -> "solar:" + name + "-bold-duotone").collect(Collectors.toUnmodifiableSet());
 
     private static Set<String> iconWhitelist(String configured) {
-        if (configured.isBlank()) return LEGACY_ICONS;
+        if (configured.isBlank()) return DEFAULT_ICONS;
         var codes = Arrays.stream(configured.split(",", -1)).map(String::strip).toList();
         if (codes.size() != 63 || new HashSet<>(codes).size() != 63 || codes.stream().anyMatch(code ->
                 code.length() > 64 || !code.matches("solar:[a-z0-9]+(-[a-z0-9]+)*-bold-duotone"))) {

@@ -119,15 +119,36 @@ def verify(url, password):
     admin(child_button,'PATCH',dict(groupChanges=[]),400,tag(child_button))
     admin(child_settings,'PATCH',dict(groupChanges=[]),400,tag(child_settings))
     icon = dict(icon='solar:clipboard-text-bold-duotone',iconColor='#13BF83')
-    original = admin('objects/otherPaymentDts3X/settings')['permissionObjectCode']
-    parent = 'objects/'+original+'/settings'
-    previous = admin(parent)['iconColor']
-    for color in ('#FF4D4F', '#1890FF', '#FF9138', '#745BF7', '#13BF83'):
-        admin(child_settings,'PATCH',dict(icon, iconColor=color),headers=tag(child_settings))
-        assert admin(child_settings)['iconColor']==color
-    assert admin(parent)['iconColor']==previous
+    parent = 'objects/' + admin(child_settings)['permissionObjectCode'] + '/settings'
+    previous = admin(parent)
+    icons = """
+        buildings filter magnifier user-rounded palette case structure file-text file-user target
+        ruler-cross-pen folder-tree user-id layers box shield-check users-group-rounded
+        buildings-2 signpost-2 crown house city toolbox settings sledgehammer ruler-angular
+        users-group-two-rounded streets-map-point delivery garage paint-roller container archive-down archive-up
+        card card-receive card-send bill-check bill-list bill hand-money wallet-money wad-of-money safe-square calculator
+        pie-chart-2 database presentation-graph chart-square graph-new-up file-chart file-spreadsheet file-search chart-2
+        clipboard-text clipboard-check calendar-date folder-open file-pen chat-round-dots flag-2 map-point-wave bell-bing
+    """.split()
+    assert len(icons) == len(set(icons)) == 63
+    colors = ('#FF4D4F', '#1890FF', '#13BF83', '#FF9138', '#745BF7')
+    legacy = dict(icon='solar:folder-bold-duotone', iconColor='#1890FF')
+    admin(child_settings, 'PATCH', legacy, 400, tag(child_settings))
+    sql("""UPDATE sys_object SET icon='solar:folder-bold-duotone',icon_color='#13BF83'
+           WHERE code='otherPaymentDts3X'""")
+    admin(child_settings, 'PATCH', legacy, headers=tag(child_settings))
+    saved = admin(child_settings)
+    assert saved['icon'] == legacy['icon'] and saved['iconColor'] == legacy['iconColor']
+    for i, name in enumerate(icons):
+        code, color = f'solar:{name}-bold-duotone', colors[i % len(colors)]
+        admin(child_settings, 'PATCH', dict(icon=code, iconColor=color), headers=tag(child_settings))
+        saved = admin(child_settings)
+        assert (saved['icon'], saved['iconColor']) == (code, color), code
+    assert admin('objects/otherPaymentDts3X')['icon'] == saved['icon']
+    assert all(admin(parent)[key] == previous[key] for key in ('icon', 'iconColor'))
+    admin(child_settings, 'PATCH', legacy, 400, tag(child_settings))
     admin(child_settings,'PATCH',dict(icon, iconColor='#3370FF'),400,tag(child_settings))
-    assert admin('objects/otherPaymentDts3X')['icon']==icon['icon']
+    print('PASS: 63 Solar icons, five colors, legacy retention and parent isolation')
     admin(child_settings,'PATCH',dict(icon=None,iconColor=None),headers=tag(child_settings))
     assert admin(child_settings)['icon'] is None
     admin(settings,'PATCH',icon,428)

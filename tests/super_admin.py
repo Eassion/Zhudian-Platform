@@ -92,7 +92,7 @@ def server(home, password=None, *, baseline=False):
                 port = re.search(r'Tomcat started on port (\d+)', output)
                 if process.poll() is not None:
                     raise AssertionError(output[-2500:])
-                if port and sql('SELECT COUNT(*) FROM iam_employee_role') != '0':
+                if port and sql("SELECT COUNT(*) FROM iam_group_member m JOIN iam_permission_group g ON g.id=m.group_id WHERE g.system_key='SUPER_ADMIN'") not in ('0',''):
                     yield f'http://127.0.0.1:{port[1]}/api'
                     return
                 time.sleep(.1)
@@ -102,24 +102,24 @@ def server(home, password=None, *, baseline=False):
             process.wait(timeout=15)
 
 
+def admins(api, employee_ids, expected=200):
+    path = 'permission-groups/' + sql("SELECT id FROM iam_permission_group WHERE system_key='SUPER_ADMIN'") + '/administrators'
+    h = {}
+    api(path,response_headers=h)
+    return api(path,'PUT',dict(employeeIds=employee_ids),expected,{'If-Match':h['ETag']})
+
+
 def verify(url, password):
     admin = login(url, 'admin', password)
     assert admin('departments/tree') == []
-    assert admin('employees/1')['departments'] == []
-    assert admin('employees/1/roles')[0]['scopeType'] == 'COMPANY'
+    admin('employees/1',expected=404)
+    admin('roles/1',expected=404)
+    assert not admin('employees')['items'] and not admin('roles')
     assert sql('SELECT COUNT(*) FROM iam_role_permission') == '0'
     sql("INSERT INTO iam_permission(code,name) VALUES('test.new','new')")
-    assert 'test.new' in admin('roles/1')['permissionCodes']
-    admin('roles/1', 'PUT', dict(code='ORG_ADMIN', name='changed', permissionCodes=[]), 409)
-    profile = dict(employeeNo='EMP00001', name='Admin')
-    admin('employees/1', 'PUT', profile)
-    admin('employees/1/departments', 'PUT', {})
-    for state in ['FROZEN', 'DISABLED', 'PENDING']:
-        admin('employees/1/account', 'PUT', dict(loginName='admin', status=state), 409)
-    for state in ['LEFT', 'PENDING']:
-        admin('employees/1', 'PUT', dict(profile, employmentStatus=state), 409)
-    admin('employees/1/roles/1', 'DELETE', expected=409)
-    print('PASS: bootstrap, dynamic permissions, protected role and last administrator')
+    admins(admin, [],409)
+    admins(admin, [1,999],409)
+    print('PASS: hidden bootstrap, protected role and last administrator')
 
     dept = admin('departments', 'POST', dict(code='HQ', name='HQ'), 201)['id']
     person = dict(employeeNo='E2', name='Staff', employmentStatus='ACTIVE')
@@ -139,20 +139,20 @@ def verify(url, password):
     staff('employees/1', expected=404)
     grant = dict(roleId=1, scopeType='COMPANY')
     staff(path + '/roles', 'POST', grant, 403)
-    admin(path + '/roles', 'POST', dict(grant, scopeType='DEPARTMENT', departmentId=dept), 400)
-    gid = admin(path + '/roles', 'POST', grant, 201)['id']
-    assert staff('employees')['total'] == 2
-    admin(path + '/departments', 'PUT', {})
-    admin(path + f'/roles/{gid}', 'DELETE', expected=409)
-    admin(path + '/departments', 'PUT', dict(primaryDepartmentId=dept))
-    admin(path + f'/roles/{gid}', 'DELETE', expected=204)
-    staff('employees/1', expected=404)
-    admin(path + '/roles', 'POST', grant, 201)
-    admin(path + '/account', 'PUT', dict(account, status='FROZEN'))
-    staff('employees', expected=401)
-    admin('employees/1/account', 'PUT', dict(loginName='admin', status='DISABLED'), 409)
-    admin(path + '/account', 'PUT', account)
-    print('PASS: ordinary employee scope, promotion, demotion and frozen administrator')
+    admin(path+'/roles','POST',grant,404)
+    admins(admin,[1,emp])
+    assert staff('employees')['total']==1
+    assert 'test.new' in [p['code'] for p in admin(path+'/effective-permissions')['permissions']]
+    admin(path+'/departments','PUT',{})
+    admins(admin,[1],409)
+    admin(path+'/departments','PUT',dict(primaryDepartmentId=dept))
+    admins(admin,[1])
+    staff('employees',expected=401)
+    admins(admin,[1,emp])
+    admin(path+'/account','PUT',dict(account,status='FROZEN'))
+    admins(admin,[emp],409)
+    admin(path+'/account','PUT',account)
+    print('PASS: promotion, demotion, session revocation and frozen administrator')
     return path, staff_password
 
 
@@ -171,26 +171,34 @@ def run(home):
             password = file.read_text().strip()
         else:
             assert not list((home / '.crm').glob('initial-admin-*.txt'))
-        assert sql("SELECT COUNT(*) FROM iam_account WHERE password_hash LIKE '{bcrypt}%'") == '1'
+        assert sql("SELECT COUNT(*) FROM iam_account WHERE password_hash LIKE '{bcrypt}%'") == '1', sql('SELECT COUNT(*),MAX(LENGTH(password_hash)) FROM iam_account')
         assert sql("SELECT COUNT(*) FROM flyway_schema_history WHERE success AND type='SQL' AND version IN ('1','2')") == '2'
         configure_default_password()
+        initial = login(url, 'admin', password)
+        changed = secrets.token_urlsafe(24)
+        initial('administrators/me/password', 'PUT', dict(currentPassword=password, newPassword=changed), 204)
+        initial('roles', expected=401)
+        password = changed
         path, staff_password = verify(url, password)
     other_password = secrets.token_urlsafe(20)
     with server(home, other_password) as first, server(home, other_password) as second:
         login(first, 'admin', other_password, 401)
         admin, staff = login(first, 'admin', password), login(second, 'staff', staff_password)
         assert sql('SELECT COUNT(*) FROM iam_account') == '2'
-        def freeze(api, target, name):
+        route = 'permission-groups/' + sql("SELECT id FROM iam_permission_group WHERE system_key='SUPER_ADMIN'") + '/administrators'
+        h = {}
+        admin(route,response_headers=h)
+        def transfer(api, employee):
             try:
-                api(target + '/account', 'PUT', dict(loginName=name, status='FROZEN'))
+                api(route,'PUT',dict(employeeIds=[employee]),headers={'If-Match':h['ETag']})
                 return 200
             except AssertionError as error:
                 return error.args[0][2]
         with ThreadPoolExecutor(2) as pool:
-            attempts = [pool.submit(freeze, admin, 'employees/1', 'admin'),
-                        pool.submit(freeze, staff, path, 'staff')]
-            assert sorted(attempt.result() for attempt in attempts) == [200, 409]
-        assert sql("SELECT COUNT(*) FROM iam_account WHERE active") == '1'
+            attempts = [pool.submit(transfer,admin,1),pool.submit(transfer,staff,int(path.split('/')[1]))]
+            outcomes = sorted(x.result() for x in attempts)
+            assert outcomes[0]==200 and outcomes[1] in (401,403,412), outcomes
+        assert sql('SELECT COUNT(*) FROM iam_group_member')=='1'
         print('PASS: restart preserves password and two instances cannot disable both administrators')
 
 
@@ -212,8 +220,8 @@ def verify_business_tables():
     assert sql("SELECT success FROM flyway_schema_history WHERE version='4'") == "1"
     assert sql("SELECT COUNT(*) FROM sys_object WHERE parent_code IS NULL") == "101"
     assert sql("SELECT COUNT(*) FROM iam_permission_group WHERE system_key IS NOT NULL") == "6"
-    assert sql("SELECT COUNT(*) FROM iam_group_member") == "0"
-    assert sql("SELECT COUNT(*) FROM iam_group_action") == "341"
+    assert sql("SELECT COUNT(*) FROM iam_group_member") == "1"
+    assert sql("SELECT COUNT(*) FROM iam_group_action") == "4356"
     assert sql("""SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND LEFT(table_name,4)='crm_' AND column_name='master_id' AND is_nullable='NO'""") == '69'
     sql("""INSERT INTO crm_general_contract (id) VALUES (1),(2);
@@ -251,7 +259,9 @@ def verify_upgrade(home):
         assert sql("SELECT COUNT(*) FROM iam_role WHERE code='roleApi351' AND role_type IS NULL "
                    "AND version=1 AND updated_at='2025-01-01'") == '1'
         assert sql("SELECT next_value FROM org_employee_sequence WHERE prefix='ZD'") == '43'
-        assert sql("SELECT COUNT(*) FROM iam_employee_role WHERE employee_id=1 AND role_id=1") == '1'
+        assert sql("SELECT COUNT(*) FROM iam_employee_role WHERE employee_id=1 AND role_id=1") == '0'
+        assert sql("SELECT COUNT(*) FROM iam_group_member WHERE employee_id=1")=='1'
+        assert sql("SELECT identity_kind FROM org_employee WHERE id=1")=='PERSON'
         assert sql("SELECT COUNT(*) FROM iam_permission") == '11'
         print('PASS: Flyway upgrade preserves credentials, timestamps, grants and employee numbers')
 

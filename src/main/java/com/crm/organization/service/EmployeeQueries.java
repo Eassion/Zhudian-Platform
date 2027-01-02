@@ -39,7 +39,7 @@ public class EmployeeQueries {
         this.roles = roles;
     }
 
-    private static final String FROM = " FROM org_employee e LEFT JOIN iam_account a ON a.id=e.account_id WHERE 1=1 ";
+    private static final String FROM = " FROM org_employee e LEFT JOIN iam_account a ON a.id=e.account_id WHERE e.identity_kind='PERSON' ";
     private static final String VISIBLE = """
              AND EXISTS (SELECT 1 FROM org_employee_department v
                          WHERE v.employee_id=e.id AND v.department_id IN (:visible))
@@ -126,7 +126,7 @@ public class EmployeeQueries {
             case phone -> "IF(e.phone_status,NULL,e.phone)";
             case roles -> """
                     (SELECT r.name FROM iam_employee_role g JOIN iam_role r ON r.id=g.role_id
-                     WHERE g.employee_id=e.id ORDER BY r.id LIMIT 1)
+                     WHERE g.employee_id=e.id AND NOT (r.is_builtin AND r.code='ORG_ADMIN') ORDER BY r.id LIMIT 1)
                     """;
             case activated -> "a.activated";
         };
@@ -194,7 +194,8 @@ public class EmployeeQueries {
         if (grants) {
             jdbc.sql("""
                     SELECT DISTINCT g.employee_id,r.id,r.name FROM iam_employee_role g
-                    JOIN iam_role r ON r.id=g.role_id WHERE g.employee_id IN (:ids) ORDER BY r.id
+                    JOIN iam_role r ON r.id=g.role_id
+                    WHERE g.employee_id IN (:ids) AND NOT (r.is_builtin AND r.code='ORG_ADMIN') ORDER BY r.id
                     """).param("ids", ids).query((r,n) -> new Link(r.getLong(1),
                     new Ref(r.getLong(2), r.getString(3)), false)).list().forEach(link ->
                     assigned.computeIfAbsent(link.employee, k -> new ArrayList<>()).add(link.ref));
@@ -211,7 +212,7 @@ public class EmployeeQueries {
     private Map<Long, String> managerNames(List<Long> ids, DepartmentScope scope) {
         Map<Long, String> names = new HashMap<>();
         if (ids.isEmpty()) return names;
-        var query = jdbc.sql("SELECT e.id,e.name FROM org_employee e WHERE e.id IN (:ids)"
+        var query = jdbc.sql("SELECT e.id,e.name FROM org_employee e WHERE e.identity_kind='PERSON' AND e.id IN (:ids)"
                 + (scope.company() ? "" : VISIBLE)).param("ids", ids);
         if (!scope.company()) query.param("visible", scope.departmentIds());
         query.query((r,n) -> new Ref(r.getLong(1), r.getString(2))).list().forEach(ref -> names.put(ref.id, ref.name));

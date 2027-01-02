@@ -1,9 +1,11 @@
 """Exercise the packaged API against an isolated MySQL database."""
 import secrets
+import subprocess
 import tempfile
 from pathlib import Path
 
-from super_admin import ENV, configure_default_password, DEFAULT_PASSWORD, first_login, login, server, sql, test_database
+from super_admin import (DB, ENV, MYSQL, ROOT, configure_default_password, DEFAULT_PASSWORD,
+                         first_login, login, server, sql, test_database)
 
 GROUPS = 'permission-groups'
 CONTRACTS = 'expense-contracts'
@@ -41,10 +43,13 @@ def check_catalog_files():
     print('PASS: action keys, template grants and button mappings')
 
 
-def seed_v5(home, password):
-    ENV['SPRING_FLYWAY_TARGET'] = '5'
-    with server(home, password):
-        sql("""
+def seed_v5():
+    # Restore the old schema before starting the new application, which requires V13.
+    for i in range(1,6):
+        with next((ROOT/'src/main/resources/db/migration').glob(f'V{i}__*.sql')).open('rb') as schema:
+            subprocess.run(MYSQL+[DB],env=ENV,stdin=schema,check=True)
+    ENV.update(SPRING_FLYWAY_BASELINE_ON_MIGRATE='true', SPRING_FLYWAY_BASELINE_VERSION='5')
+    sql("""
             INSERT INTO org_department(id,code,name) VALUES (10,'S','待合并'),(11,'T','目标');
             INSERT INTO iam_permission_group(id,name,enabled) VALUES (1,'旧组',1);
             INSERT INTO iam_group_member(group_id,department_id) VALUES (1,10),(1,11);
@@ -52,7 +57,7 @@ def seed_v5(home, password):
               (1,'expContract3X','VIEW','CUSTOM_TREE',10),(1,'expContract3X','VIEW','CUSTOM_TREE',11),
               (1,'expContract3X','EDIT','SELF',NULL),(1,'paymentApp3X','VIEW','COMPANY',NULL);
         """)
-    del ENV['SPRING_FLYWAY_TARGET']
+
 
 
 def verify(url, password):
@@ -70,8 +75,21 @@ def verify(url, password):
         admin(route, response_headers=h)
         return {'If-Match': h['ETag']}
 
+    template = set()
+    for line in (ROOT / 'src/main/resources/db/actions-v9.tsv').read_text(encoding='utf-8').splitlines():
+        obj, op, _, grants = line.split('\t')
+        if grants != '-':
+            for pair in grants.split(','):
+                key, scope = pair.split('=')
+                template.add((key, obj, op, scope, '0' if op == 'VIEW' else '1'))
+    actual = sql("""SELECT g.system_key,a.object_code,a.action_code,
+                    IF(a.action_code='VIEW',o.scope_type,COALESCE(a.scope_type,'FOLLOW')),a.display_only
+                    FROM iam_group_action a JOIN iam_permission_group g ON g.id=a.group_id
+                    JOIN iam_group_object o ON o.group_id=a.group_id AND o.object_code=a.object_code
+                    WHERE g.system_key IS NOT NULL""").splitlines()
+    assert len(actual) == 4356 and {tuple(line.split('\t')) for line in actual} == template
     assert sum(len(o['permissions']) for o in objects)==1805
-    assert sum(len(o['actions']) for o in objects)==105
+    assert sum(len(o['actions']) for o in objects)==1805
     assert sum(len(p['buttons']) for o in objects for p in o['permissions'])==1675
     presets = [g for g in admin(GROUPS)['items'] if g['systemKey']]
     assert [g['objectCount'] for g in presets]==[94,94,38,21,94,101]
@@ -82,10 +100,10 @@ def verify(url, password):
         admin(route,'PUT',dict(name='改名'),409,tag(route))
     managed = admin(route)
     assert not managed['deletable'] and not managed['copyable']
-    assert managed['managed'] and managed['members']['employeeIds']==[1] and len(managed['actions'])==105
+    assert managed['managed'] and managed['members']['employeeIds']==[1] and len(managed['actions'])==1805
     admin(GROUPS, 'POST', dict(name='超管副本',copyFromGroupId=g['id']),409,tag(route))
     assert sql("SELECT COUNT(*) FROM iam_group_action a JOIN iam_permission_group g ON g.id=a.group_id "
-               "WHERE g.system_key IS NOT NULL AND action_code<>'VIEW'")=='0'
+               "WHERE g.system_key IS NOT NULL AND action_code<>'VIEW' AND display_only")=='4015'
     assert sql("SELECT COUNT(*) FROM iam_group_action WHERE group_id=1 AND action_code IN ('LIST','DETAIL')")=='3'
     call(GROUPS,'POST',group('缺少版本',[]),428)
     call(GROUPS,'POST',group('错误版本',[]),412,{header:'old'})
@@ -101,7 +119,14 @@ def verify(url, password):
     admin(child_button,'PATCH',dict(groupChanges=[]),400,tag(child_button))
     admin(child_settings,'PATCH',dict(groupChanges=[]),400,tag(child_settings))
     icon = dict(icon='solar:clipboard-text-bold-duotone',iconColor='#13BF83')
-    admin(child_settings,'PATCH',icon,headers=tag(child_settings))
+    original = admin('objects/otherPaymentDts3X/settings')['permissionObjectCode']
+    parent = 'objects/'+original+'/settings'
+    previous = admin(parent)['iconColor']
+    for color in ('#FF4D4F', '#1890FF', '#FF9138', '#745BF7', '#13BF83'):
+        admin(child_settings,'PATCH',dict(icon, iconColor=color),headers=tag(child_settings))
+        assert admin(child_settings)['iconColor']==color
+    assert admin(parent)['iconColor']==previous
+    admin(child_settings,'PATCH',dict(icon, iconColor='#3370FF'),400,tag(child_settings))
     assert admin('objects/otherPaymentDts3X')['icon']==icon['icon']
     admin(child_settings,'PATCH',dict(icon=None,iconColor=None),headers=tag(child_settings))
     assert admin(child_settings)['icon'] is None
@@ -141,7 +166,7 @@ def verify(url, password):
     admin(GROUPS, 'POST', dict(name='非法复制',copyFromGroupId=1), 400, tag(GROUPS+'/1'))
     objects = admin(GROUPS + '/objects')
     assert len(objects) == 101 and 'leaseContractDts3X' not in {o['code'] for o in objects}
-    assert next(o for o in objects if o['code'] == 'expContract3X')['actions'] == ['VIEW', 'EDIT', 'LIST', 'DETAIL']
+    assert next(o for o in objects if o['code'] == 'expContract3X')['actions'][:4] == ['VIEW', 'EDIT', 'LIST', 'DETAIL']
 
     def dept(name, parent=None):
         return admin('departments', 'POST', dict(name=name, parentId=parent), 201)['id']
@@ -184,6 +209,14 @@ def verify(url, password):
     assert headers['Location'].endswith(endpoint)
     assert len(created['actions']) == 6 and created['members']['employeeIds'] == [employee]
     assert sql(f'SELECT COUNT(*) FROM iam_group_action WHERE group_id={gid}') == '6'
+    def legacy_grants(group_id=gid):
+        # Only test fixtures can simulate pre-upgrade executable rows.
+        sql(f'UPDATE iam_group_action SET display_only=0 WHERE group_id={group_id}')
+
+    staff('payment-requests',expected=403)
+    staff(CONTRACTS+'/1','PUT',dict(name='denied'),403)
+    assert sql(f'SELECT SUM(display_only) FROM iam_group_action WHERE group_id={gid}')=='6'
+    legacy_grants()
     assert staff('payment-requests')['total'] == 2
     admin(GROUPS, 'POST', payload, 409)
     summary = admin(GROUPS+'?enabled=true&size=1')['items'][0]
@@ -210,11 +243,11 @@ def verify(url, password):
 
     assert visible() == {1, 3}
     config = endpoint + '/object-permissions'
-    empty = next(o['code'] for o in objects if o['actions']==['VIEW'])
+    empty = next(o['code'] for o in objects if o['code']=='customer')
     contract = 'expContract3X'
     permissions = next(o['permissions'] for o in objects if o['code']==contract)
     assert len(permissions)==25
-    permissions = [p for p in permissions if p['enabled']]
+    permissions = [p for p in permissions if p['enabled'] and p['supportBatch']]
     assert [p['scopeKind'] for p in permissions]==['VIEW']+['INDEPENDENT']*3
     assert all(p['supportBatch'] and len(p['scopeOptions'])==4 for p in permissions)
     staff(config, expected=403)
@@ -230,23 +263,54 @@ def verify(url, password):
     put(data,config)
     staff(CONTRACTS,expected=403)
     staff(CONTRACTS+'/1',expected=403)
+    workbench = 'workbench/objects/expContract3X/buttons'
+    assert staff(workbench)==dict(visibleButtonApis=['draftBox'],draftSaveScenes=[])
+    staff('workbench/objects/unknown/buttons',expected=404)
+    put(dict(data,actions=[action(None,op='CREATE')]),config)
+    assert staff(workbench)['draftSaveScenes']==['CREATE']
+    put(dict(data,actions=[self_view,edit,action(None,op='EXPORT'),action(None,op='PRINT')]),config)
+    result=staff(workbench)
+    assert result['draftSaveScenes']==['EDIT']
+    assert {'export','batchExport','print','edit'} <= set(result['visibleButtonApis'])
+    assert 'batchPrint' not in result['visibleButtonApis']
+    staff(CONTRACTS+'/1','PUT',dict(name='denied'),403)
+    sql("UPDATE sys_object_action SET config_enabled=0 WHERE object_code='expContract3X' AND action_code='EXPORT'")
+    assert {'export','batchExport'}.isdisjoint(staff(workbench)['visibleButtonApis'])
+    sql("UPDATE sys_object_action SET config_enabled=1 WHERE object_code='expContract3X' AND action_code='EXPORT'")
+    second = group('部门导出', [company, action(None,op='EXPORT')], departments=[other])
+    second_path = GROUPS+'/'+str(admin(GROUPS,'POST',second,201)['id'])
+    put(data,config)
+    assert {'export','batchExport'} <= set(staff(workbench)['visibleButtonApis'])
+    # Invalid legacy data cannot borrow VIEW from the employee's other group.
+    sql(f"DELETE FROM iam_group_action WHERE group_id={second_path.split('/')[-1]} AND action_code='VIEW'")
+    assert {'export','batchExport'}.isdisjoint(staff(workbench)['visibleButtonApis'])
+    admin(second_path,'DELETE',expected=204,headers=tag(second_path))
+    payment_code='otherPayment3X'
+    put(dict(objectCodes=[payment_code],actions=[action('SELF',obj=payment_code),action(None,op='STOP_PAY',obj=payment_code)]),config)
+    assert staff('workbench/objects/otherPaymentDts3X/buttons')['visibleButtonApis']==['btnStopPay']
+    assert {'export','batchExport'}.isdisjoint(staff(workbench)['visibleButtonApis'])
     put(dict(data,actions=[self_view,edit]),config)
+    legacy_grants()
     staff(CONTRACTS+'/1','PUT',dict(name='A'),204)
     staff(CONTRACTS+'/1',expected=403)
     put(dict(data,actions=[self_view,detail_op]),config)
+    legacy_grants()
     staff(CONTRACTS,expected=403)
     assert not staff(CONTRACTS+'/1')['canEdit']
     put(dict(data,actions=[self_view,listing]),config)
+    legacy_grants()
     staff(CONTRACTS+'/1',expected=403)
     assert visible()=={1,3}
     data['actions'] = [self_view, action(None,op='EDIT'), *reads]
     updated = put(data,config)
+    legacy_grants()
     assert updated == admin(config) and sum(a['checked'] and not a['locked'] for a in updated['states'])==4
     assert staff(CONTRACTS + '/1')['canEdit'] and visible() == {1,3}
     saved = put(dict(name='合同经办',members=payload['members'],enabled=True))
     assert saved['actions'] == updated['actions'] and set(saved['objectCodes']) == set(data['objectCodes'])
     copy = admin(GROUPS, 'POST', dict(name='副本',copyFromGroupId=gid),201,tag(endpoint))
     assert not copy['enabled'] and not any(copy['members'].values()) and copy['code'] != saved['code']
+    assert sql(f"SELECT MIN(display_only) FROM iam_group_action WHERE group_id={copy['id']}")=='1'
     assert copy['actions'] == saved['actions'] and copy['objectCodes'] == saved['objectCodes']
     batch = GROUPS + '/object-permissions/batch'
     matrix = GROUPS + '/object-permissions/matrix?objectCode=expContract3X&actionCode=VIEW'
@@ -272,10 +336,13 @@ def verify(url, password):
     assert versions(True)[0]['version']==targets[0]['version']+2
     assert empty in admin(config)['objectCodes']
     admin(batch,'POST',dict(request,groups=versions(True),scopeType='COMPANY'),204)
+    staff(CONTRACTS,expected=403)
+    legacy_grants()
     assert versions(True)[0]['version']==targets[0]['version']+2 and visible()=={1,3}
     assert staff(CONTRACTS + '/1')['canEdit']
     sql("UPDATE sys_object_action SET support_batch=0,enabled=0 WHERE action_code='EDIT' AND object_code='expContract3X'")
     assert not staff(CONTRACTS + '/1')['canEdit']
+    assert 'edit' in staff(workbench)['visibleButtonApis']
     admin(CONTRACTS + '/1','PUT',dict(name='bad'),403)
     admin(batch,'POST',dict(request,groups=versions(True)),412)
     sql("UPDATE sys_object_action SET support_batch=1,enabled=1 WHERE action_code='EDIT' AND object_code='expContract3X'")
@@ -283,6 +350,7 @@ def verify(url, password):
     staff(CONTRACTS + '/lease-lines/1', expected=404)
     reader = group('合同查阅', [company,*reads], departments=[other])
     read_path = GROUPS + '/' + str(admin(GROUPS, 'POST', reader, 201)['id'])
+    legacy_grants(int(read_path.split('/')[-1]))
     assert visible() == {1, 2, 3, 4}
     assert staff(CONTRACTS + '/lease-lines/1')['masterId'] == 2
     assert staff(CONTRACTS+'?size=1')['total'] == 4
@@ -321,6 +389,7 @@ def verify(url, password):
     staff(path + '/departments', 'PUT', dict(primaryDepartmentId=other), 403)
     viewer = role('READER', [])
     put(group('受限角色', [company, edit,*reads], roles=[viewer]))
+    legacy_grants()
     grant = dict(roleId=viewer, departmentId=primary, scopeType='DEPARTMENT')
     staff(path + '/roles', 'POST', grant, 403)
     staff('employees/batch/roles', 'PUT', dict(employeeIds=[employee], roleGrants=[grant]), 403)
@@ -370,7 +439,7 @@ def verify(url, password):
 
 def check_conflicts(home):
     secret = secrets.token_urlsafe(24)
-    seed_v5(home, secret)
+    seed_v5()
     sql("""INSERT INTO iam_role(id,code,name,role_type) VALUES (20,'BIZ','业务',2),(21,'UNKNOWN','未知',88);
            INSERT INTO iam_group_member(group_id,role_id) VALUES (1,20),(1,21);""")
     try:
@@ -389,6 +458,6 @@ if __name__ == '__main__':
         check_conflicts(Path(home))
     with test_database(), tempfile.TemporaryDirectory() as home:
         secret = secrets.token_urlsafe(24)
-        seed_v5(Path(home), secret)
+        seed_v5()
         with server(Path(home), secret) as base:
             verify(base, secret)

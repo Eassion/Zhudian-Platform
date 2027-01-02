@@ -30,7 +30,7 @@ public class DepartmentPeople {
                 SELECT e.id,e.name FROM org_department_manager m
                 JOIN org_employee e ON e.id=m.employee_id
                 JOIN org_employee_department d ON d.employee_id=e.id AND d.department_id=m.department_id
-                WHERE m.department_id=? AND e.employment_status='ACTIVE' ORDER BY e.id
+                WHERE m.department_id=? AND e.identity_kind='PERSON' AND e.employment_status='ACTIVE' ORDER BY e.id
                 """).param(id).query((row, i) -> new Person(row.getLong(1), row.getString(2))).list();
     }
 
@@ -39,7 +39,7 @@ public class DepartmentPeople {
         return jdbc.sql("""
                 SELECT e.id,e.name,e.employee_no,d.is_primary FROM org_employee_department d
                 JOIN org_employee e ON e.id=d.employee_id
-                WHERE d.department_id=? AND e.employment_status='ACTIVE'
+                WHERE d.department_id=? AND e.identity_kind='PERSON' AND e.employment_status='ACTIVE'
                   AND (LOCATE(?,e.name)>0 OR LOCATE(?,e.employee_no)>0)
                 ORDER BY d.is_primary DESC,e.id
                 """).params(id, match, match).query((row, i) -> new Candidate(

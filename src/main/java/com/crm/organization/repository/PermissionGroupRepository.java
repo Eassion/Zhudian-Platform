@@ -55,14 +55,6 @@ public class PermissionGroupRepository {
         return jdbc.sql("SELECT COUNT(*) FROM iam_permission_group").query(Long.class).single();
     }
 
-    public Set<Long> administrators() {
-        return new TreeSet<>(jdbc.sql("""
-                SELECT DISTINCT g.employee_id FROM iam_employee_role g JOIN iam_role r ON r.id=g.role_id
-                WHERE r.code='ORG_ADMIN' AND r.is_builtin AND r.enabled AND g.scope_type='COMPANY'
-                    AND g.department_id IS NULL
-                """).query(Long.class).list());
-    }
-
     private record Group(String systemKey, String code, String name, String description, boolean enabled, long version,
                          Long createdBy, LocalDateTime createdAt, Long updatedBy, LocalDateTime updatedAt) {}
     private record Rule(String objectCode, String actionCode, Scope scopeType, Long departmentId) {
@@ -88,7 +80,8 @@ public class PermissionGroupRepository {
         Config config = configs(Set.of(id), null).get(id);
         return new Detail(id, group.code, group.name, group.description, group.enabled, group.createdBy,
                 group.createdAt, group.updatedBy, group.updatedAt, group.version, members, config.objectCodes(),
-                config.actions(), references(members, config.actions()), group.systemKey);
+                config.actions(), "SUPER_ADMIN".equals(group.systemKey) ? administratorReferences()
+                        : references(members, config.actions()), group.systemKey);
     }
 
     public List<Header> lockHeaders(Set<Long> ids) {
@@ -122,11 +115,19 @@ public class PermissionGroupRepository {
         return result;
     }
 
+    private List<Ref> administratorReferences() {
+        return jdbc.sql("SELECT e.id,e.name,(" + RoleRepository.ACTIVE + """
+                ) FROM iam_group_member m JOIN iam_permission_group g ON g.id=m.group_id
+                JOIN org_employee e ON e.id=m.employee_id LEFT JOIN iam_account a ON a.id=e.account_id
+                WHERE g.system_key='SUPER_ADMIN' ORDER BY e.id
+                """).query((r,i) -> new Ref("EMPLOYEE",r.getLong(1),r.getString(2),r.getBoolean(3))).list();
+    }
+
     public List<Ref> references(Members members, List<Action> actions) {
         Set<Long> departments = new TreeSet<>(members.departmentIds());
         actions.forEach(a -> departments.addAll(a.departmentIds()));
         var refs = new ArrayList<Ref>();
-        addRefs(refs, members.employeeIds(), "SELECT 'EMPLOYEE',id,name,employment_status='ACTIVE' FROM org_employee");
+        addRefs(refs, members.employeeIds(), "SELECT 'EMPLOYEE',id,name,employment_status='ACTIVE' AND identity_kind='PERSON' FROM org_employee");
         addRefs(refs, departments, "SELECT 'DEPARTMENT',id,name,enabled FROM org_department");
         addRefs(refs, members.roleIds(), "SELECT 'ROLE',id,name,enabled AND NOT is_builtin AND (" + EFFECTIVE_TYPE + ")=1 FROM iam_role r");
         if (refs.size() != members.employeeIds().size() + departments.size() + members.roleIds().size())
@@ -186,16 +187,30 @@ public class PermissionGroupRepository {
                 """, changed);
         var previous = rows(old == null ? List.of() : old.actions());
         var next = rows(config.actions());
+        // 不接收客户端的执行资格。更新同一逻辑动作时保留原授权，复制、撤销后重授一律仅显隐。
+        var executable = new HashSet<List<String>>();
+        if (old != null && !previous.isEmpty()) {
+            jdbc.sql("""
+                    SELECT object_code,action_code FROM iam_group_action WHERE group_id=?
+                    GROUP BY object_code,action_code HAVING MAX(display_only)=0
+                    """).param(id).query(r -> {
+                executable.add(List.of(r.getString(1),r.getString(2)));
+            });
+        }
         var removed = previous.stream().filter(r -> after.containsKey(r.objectCode) && !next.contains(r))
                 .map(r -> r.params(id)).toList();
-        var added = next.stream().filter(r -> !previous.contains(r)).map(r -> r.params(id)).toList();
+        var added = next.stream().filter(r -> !previous.contains(r)).map(r -> {
+            Object[] values = Arrays.copyOf(r.params(id),6);
+            values[5] = !executable.contains(List.of(r.objectCode,r.actionCode));
+            return values;
+        }).toList();
         if (!removed.isEmpty()) batch.batchUpdate("""
                 DELETE FROM iam_group_action WHERE group_id=? AND object_code=? AND action_code=?
                   AND scope_type <=> ? AND department_id <=> ?
                 """, removed);
         if (!added.isEmpty()) batch.batchUpdate("""
-                INSERT INTO iam_group_action(group_id,object_code,action_code,scope_type,department_id)
-                VALUES (?,?,?,?,?)
+                INSERT INTO iam_group_action(group_id,object_code,action_code,scope_type,department_id,display_only)
+                VALUES (?,?,?,?,?,?)
                 """, added);
     }
 

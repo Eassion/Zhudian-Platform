@@ -7,7 +7,7 @@ from http.cookiejar import CookieJar
 from pathlib import Path
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler
 
-from super_admin import first_login, login, request, server, sql, test_database
+from super_admin import admins, first_login, login, request, server, sql, test_database
 
 
 def verify(url, password):
@@ -44,11 +44,11 @@ def verify(url, password):
     grant = dict(roleId=role, departmentId=b, scopeType='DEPARTMENT')
     pwd = secrets.token_hex(3)
     active = dict(primaryDepartmentId=a, employmentStatus='ACTIVE')
-    create('预留', employeeNo='ZD000001')
+    boss = create('预留', employeeNo='ZD000001', **active)['id']
     empty_phone, = admin('employees?keyword=ZD000001')['items']
     assert empty_phone['phone'] is None and not empty_phone['phoneHidden']
     person = dict(name='测试员工', additionalDepartmentIds=[b], phoneHidden=True, employeeType='EXTERNAL',
-                  email=' USER@example.com ', phone='13800000000', managerId=1, **active)
+                  email=' USER@example.com ', phone='13800000000', managerId=boss, **active)
     account = dict(loginName='worker', status='ACTIVE', loginMethod='PHONE')
     signup = dict(person, account=account)
     admin('employees', 'POST', dict(signup, generateInitialPassword=True), 400)
@@ -78,7 +78,7 @@ def verify(url, password):
     admin(wp + '/account', 'PUT', dict(account, password='short'), 400)
     pwd = secrets.token_hex(3)
     admin(wp + '/account', 'PUT', dict(account, password=pwd))
-    assert admin(wp)['account']['activated'] and admin(wp)['employee']['managerName'] == '系统管理员'
+    assert admin(wp)['account']['activated'] and admin(wp)['employee']['managerName'] == '预留'
     assert admin('employees?keyword=13800000000')['total'] == admin('employees?phone=1380000')['total'] == 0
     assert admin('employees?keyword=user%40example.com&employeeType=EXTERNAL&activated=true')['total'] == 1
     assert admin(f'employees?departmentId={parent}&includeChildren=true&roleId={role}&sortBy=entryDate&sortOrder=DESC')['total'] == 1
@@ -86,7 +86,7 @@ def verify(url, password):
     admin('employees?size=101', expected=400)
     admin(wp, 'PUT', dict(employeeNo='X', name='X', primaryDepartmentId=a), 400)
     admin(wp, 'PUT', dict(employeeNo='X', name='X', account=None), 400)
-    edit = dict(employeeNo=worker['employeeNo'], name=worker['name'], email=worker['email'], phone=None, managerId=1)
+    edit = dict(employeeNo=worker['employeeNo'], name=worker['name'], email=worker['email'], phone=None, managerId=boss)
     after = admin(wp, 'PUT', edit)
     assert after['employee']['phoneHidden'] and len(after['departments']) == 2 and len(after['roles']) == 1
     assert sql(f'SELECT phone FROM org_employee WHERE id={w}') == person['phone']
@@ -126,9 +126,9 @@ def verify(url, password):
     assert staff('employees?phone=0123456')['total'] == 0
     ordered = admin('employees?phone=13900&sortBy=phone&sortOrder=DESC')['items']
     assert [e['phone'] for e in ordered] == ['13900010000', '13900000000']
-    assert batch('manager', [w, x, x], managerId=1) == dict(total=2, affected=1, unchanged=1)
+    assert batch('manager', [w, x, x], managerId=boss) == dict(total=2, affected=1, unchanged=1)
     batch('manager', [w, x], 400)
-    batch('manager', [1], 409, managerId=x)
+    batch('manager', [boss], 409, managerId=x)
     batch('manager', [x], managerId=None)
     err = batch('account-status', [w, x], 409, status='FROZEN')
     assert err['code'] == 'EMPLOYEE_BATCH_CONFLICT' and err['errors'][0]['employeeId'] == x
@@ -150,12 +150,15 @@ def verify(url, password):
     batch('departments', [x], mode='REPLACE', primaryDepartmentId=a, additionalDepartmentIds=[])
     batch('departments', [w, x], 409, mode='REPLACE', primaryDepartmentId=None, additionalDepartmentIds=[])
     assert admin(wp)['departments'][0]['departmentId'] == a
-    batch('roles', [w], roleGrants=[dict(roleId=1, scopeType='COMPANY')])
-    batch('account-status', [1, w], 409, status='FROZEN')
+    admins(admin,[1,w])
     assert me(worker_auth)['isSuperAdmin']
-    batch('roles', [w], mode='REPLACE', roleGrants=[grant])
+    batch('roles',[w],mode='REPLACE',roleGrants=[grant])
+    assert me(worker_auth)['isSuperAdmin']
+    admins(admin,[1])
+    me(worker_auth,401)
+    worker_auth=auth('13800000000',pwd,'PHONE')
     assert not me(worker_auth)['isSuperAdmin']
-    print('PASS: all batch modes, role deduplication, cycle prevention, last-admin rollback')
+    print('PASS: batch role replacement preserves protected membership')
 
     bank = wp + '/bank-account'
     finance = wp + '/finance'
@@ -186,7 +189,7 @@ def verify(url, password):
     user = auth('staff@example.com', new_password, 'EMAIL')
     assert me(user)['employeeId'] == y
     summary = admin('employees/activation-summary')
-    assert summary['activatedCount'] == 3 and summary['totalEmployees'] == 3 + summary['unactivatedCount']
+    assert summary['activatedCount'] == 2 and summary['totalEmployees'] == 2 + summary['unactivatedCount']
     assert summary['activationLimit'] is None
     batch('account-status', [w], status='FROZEN', reason='临时')
     me(worker_auth, 401)
@@ -205,11 +208,9 @@ def verify(url, password):
     me(old_session, 401)
     auth('first@example.com', next_default, 'EMAIL', 401)
     me(auth('second@example.com', next_default, 'EMAIL'), 403)
-    promoted = create('无部门超管', employmentStatus='ACTIVE', roleGrants=[dict(roleId=1, scopeType='COMPANY')],
-                      account=dict(loginName='backup'))
-    assert not admin('employees/' + str(promoted['id']))['departments']
-    assert me(auth('backup', first_login(url, 'backup', next_default)))['isSuperAdmin']
-    print('PASS: email change, first login, statistics, freeze, resignation and departmentless admin creation')
+    admin('employees','POST',dict(name='禁止角色提权',**active,
+          roleGrants=[dict(roleId=1,scopeType='COMPANY')]),404)
+    print('PASS: email change, first login, statistics, freeze, resignation and reserved role rejection')
 
 
 if __name__ == '__main__':

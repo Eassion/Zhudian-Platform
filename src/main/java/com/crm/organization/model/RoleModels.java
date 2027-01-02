@@ -34,11 +34,7 @@ public final class RoleModels {
     public record Role(long id, String code, String name, String description, boolean builtin, boolean enabled,
                        RoleType roleType, String businessCode, String businessName,
                        @JsonProperty("isSys") boolean isSys, Long createdBy, Long updatedBy,
-                       LocalDateTime createdAt, LocalDateTime updatedAt, String version) {
-        public boolean administrator() {
-            return builtin && ADMIN_CODE.equals(code);
-        }
-    }
+                       LocalDateTime createdAt, LocalDateTime updatedAt, String version) {}
 
     public record Permission(String code, String name, boolean supportsDepartmentScope) {}
 

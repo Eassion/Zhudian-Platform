@@ -35,8 +35,9 @@
       <div class="row"><label for="code">API 名称</label><input id="code" maxlength="64">
         <label for="description">描述</label><input id="description" maxlength="500" placeholder="可选"></div>
       <p id="audit"></p>
-      <h2>成员</h2><div id="members"></div>
+      <div class="row"><h2>成员</h2><button id="handover" hidden>管理超级管理员</button></div><div id="members"></div>
       <div class="row"><h2>对象操作</h2><input type="search" id="search" placeholder="筛选已选对象" aria-label="筛选已选对象"><button id="bulk">批量设置</button><button id="objects">设置授权范围</button></div>
+      <p>新增勾选仅控制工作台按钮显示，不能授予业务执行权限。撤销已有执行授权后，重新勾选不会恢复执行权限。</p>
       <div id="actions"></div>
       <p id="hint"></p>
     </section>

@@ -80,28 +80,30 @@ public class ObjectActionCatalog {
         }
     }
 
-    public Snapshot load() {
+    public Snapshot load() { return load(null); }
+
+    Snapshot load(String object) {
         var targets = new LinkedHashMap<String,Target>();
         var signature = new StringBuilder(mappingVersion);
         jdbc.sql("""
                 SELECT o.code,o.name,p.action_code,p.action_name,p.sort_order,p.scope_kind,p.support_batch,
-                    p.enabled,p.requires_view,COALESCE(v.enabled,0)
+                    p.config_enabled,p.requires_view,COALESCE(v.config_enabled,0)
                 FROM sys_object o LEFT JOIN sys_object_action p ON p.object_code=o.code
                 LEFT JOIN sys_object_action v ON v.object_code=o.code AND v.action_code='VIEW'
-                WHERE o.parent_code IS NULL ORDER BY o.name,o.code,p.sort_order,p.action_code
-                """).query(r -> {
+                WHERE o.parent_code IS NULL AND (:code IS NULL OR o.code=:code) ORDER BY o.name,o.code,p.sort_order,p.action_code
+                """).param("code",object).query(r -> {
             String code = r.getString(1), name = r.getString(2), op = r.getString(3);
             var t = targets.computeIfAbsent(code,k -> new Target(code,name,new ArrayList<>(),new ArrayList<>()));
             if (op == null) return;
             boolean requires = r.getBoolean(9);
-            String reason = !supported(code,op) ? "功能未接入" : !r.getBoolean(8) ? "操作未启用"
+            String reason = !r.getBoolean(8) ? "操作未启用"
                     : requires && !r.getBoolean(10) ? "查看未启用" : null;
             ScopeKind kind = ScopeKind.values()[r.getInt(6)-1];
             if (reason == null) t.actions().add(op);
             t.permissions().add(new Permission(op,r.getString(4),r.getInt(5),kind,
                     kind == ScopeKind.NONE ? List.of() : SCOPES,r.getBoolean(7),reason==null,requires,
                     reason,actions.getOrDefault(code+"/"+op,List.of())));
-            for (int i=1;i<=9;i++) signature.append('\0').append(r.getString(i));
+            for (int i=1;i<=10;i++) signature.append('\0').append(r.getString(i));
             signature.append('\0').append(reason);
         });
         return new Snapshot(targets,digest(signature.toString()));

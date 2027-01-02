@@ -25,7 +25,8 @@ public interface RoleMapper extends BaseMapper<RoleEntity> {
                          AS role_type
                 FROM iam_role r LEFT JOIN sys_object o ON o.code = r.business_name
                 <where>
-                    <if test="id != null">r.id = #{id}</if>
+                    NOT (r.is_builtin AND r.code='ORG_ADMIN')
+                    <if test="id != null">AND r.id = #{id}</if>
                     <if test="keyword != null">
                         AND (LOCATE(#{keyword}, r.name) > 0 OR LOCATE(#{keyword}, r.code) > 0)
                     </if>

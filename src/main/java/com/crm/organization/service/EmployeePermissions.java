@@ -86,14 +86,13 @@ public class EmployeePermissions {
         boolean admin = roles.isActiveAdministrator(id);
         var assigned = jdbc.sql("""
                 SELECT DISTINCT r.id,r.code,r.name,r.enabled FROM iam_employee_role g
-                JOIN iam_role r ON r.id=g.role_id WHERE g.employee_id=? ORDER BY r.id
+                JOIN iam_role r ON r.id=g.role_id
+                WHERE g.employee_id=? AND NOT (r.is_builtin AND r.code='ORG_ADMIN') ORDER BY r.id
                 """).param(id).query(Role.class).list();
         String adminQuery = """
-                SELECT p.code,p.name,r.id AS role_id,r.name AS role_name,g.scope_type,
-                       g.department_id,NULL AS department_name
-                FROM iam_employee_role g JOIN iam_role r ON r.id=g.role_id CROSS JOIN iam_permission p
-                WHERE g.employee_id=? AND r.is_builtin AND r.enabled AND r.code='ORG_ADMIN'
-                      AND g.scope_type='COMPANY' ORDER BY p.code
+                SELECT p.code,p.name,0 AS role_id,NULL AS role_name,'COMPANY' AS scope_type,
+                       NULL AS department_id,NULL AS department_name
+                FROM iam_permission p ORDER BY p.code
                 """;
         String ordinaryQuery = """
                 SELECT p.code,p.name,r.id AS role_id,r.name AS role_name,g.scope_type,
@@ -105,13 +104,13 @@ public class EmployeePermissions {
                   AND (g.scope_type='COMPANY' OR (p.supports_department_scope AND d.enabled))
                 ORDER BY p.code,r.id,g.id
                 """;
-        var sources = jdbc.sql(admin ? adminQuery : ordinaryQuery).param(id).query(Source.class).list();
+        var sources = (admin ? jdbc.sql(adminQuery) : jdbc.sql(ordinaryQuery).param(id)).query(Source.class).list();
         Map<String, Permission> merged = new LinkedHashMap<>();
         Scope company = new Scope("COMPANY", null, null);
         for (var row : sources) {
             var p = merged.computeIfAbsent(row.code,
                     code -> new Permission(code, row.name, new LinkedHashSet<>(), new LinkedHashSet<>()));
-            p.sourceRoles.add(new Ref(row.roleId, row.roleName));
+            if (!admin) p.sourceRoles.add(new Ref(row.roleId, row.roleName));
             if (p.scopes.contains(company)) continue;
             if (row.scopeType.equals("COMPANY")) p.scopes.clear();
             p.scopes.add(new Scope(row.scopeType, row.departmentId, row.departmentName));

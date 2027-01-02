@@ -16,7 +16,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import static com.crm.organization.model.RoleModels.*;
 import static com.crm.organization.service.OrganizationAccess.*;
@@ -224,7 +223,7 @@ public class RoleService {
             access.requireCompany(actor, ROLE_ASSIGN);
             employees.checkAdministratorEdit(actor, employeeId);
             Grant grant = requireGrant(employeeId, grantId);
-            validateRemoval(actor, employeeId, grant);
+            validateRemoval(actor, grant);
             roles.removeGrant(grantId);
             return null;
         });
@@ -244,15 +243,11 @@ public class RoleService {
         }
     }
 
-    private void validateRemoval(long actor, long employeeId, Grant grant) {
+    private void validateRemoval(long actor, Grant grant) {
         Role role = requireRole(grant.roleId());
         access.requireDelegable(actor, roles.findRolePermissions(role.id()));
         if (role.builtin()) {
             access.requireAdministrator(actor);
-        }
-        if (role.administrator()) {
-            access.protectLastAdministrator(employeeId);
-            employees.requireOrdinaryMembership(employeeId);
         }
     }
 
@@ -266,7 +261,7 @@ public class RoleService {
             additions.remove(key);
             if ((mode == RoleMode.REPLACE && !desired.contains(key))
                     || (mode == RoleMode.REMOVE && desired.contains(key))) {
-                validateRemoval(actor, id, grant);
+                validateRemoval(actor, grant);
                 removals.add(grant);
             }
         }
@@ -274,7 +269,6 @@ public class RoleService {
         if (additions.isEmpty() && removals.isEmpty()) return null;
         return () -> {
             for (var grant : removals) {
-                if (requireRole(grant.roleId()).administrator()) access.protectLastAdministrator(id);
                 roles.removeGrant(grant.id());
             }
             for (var key : additions) {
@@ -310,10 +304,7 @@ public class RoleService {
 
     private RoleDetail detail(long id) {
         Role role = requireRole(id);
-        Set<String> permissions = role.administrator()
-                ? roles.findPermissions().stream().map(Permission::code).collect(Collectors.toSet())
-                : roles.findRolePermissions(id);
-        return new RoleDetail(role, permissions);
+        return new RoleDetail(role, roles.findRolePermissions(id));
     }
 
     private void validatePermissions(long actor, Set<String> permissionCodes) {

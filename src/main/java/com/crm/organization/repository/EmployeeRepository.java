@@ -33,7 +33,8 @@ public class EmployeeRepository {
     }
 
     public Optional<Employee> findById(long id) {
-        return Optional.ofNullable(employees.selectById(id)).map(EmployeeEntity::toModel);
+        return Optional.ofNullable(employees.selectOne(Wrappers.lambdaQuery(EmployeeEntity.class)
+                .eq(EmployeeEntity::getId,id).apply("identity_kind='PERSON'"))).map(EmployeeEntity::toModel);
     }
 
     public Optional<Employee> findVisibleById(long id, DepartmentScope scope) {
@@ -48,7 +49,7 @@ public class EmployeeRepository {
         return employees.selectOne(Wrappers.lambdaQuery(EmployeeEntity.class)
                 .select(EmployeeEntity::getId)
                 .eq(EmployeeEntity::getId, id)
-                .last("FOR UPDATE")) != null;
+                .apply("identity_kind='PERSON'").last("FOR UPDATE")) != null;
     }
 
     public Optional<FeishuAccount> findFeishuAccount(long employeeId) {
@@ -123,7 +124,7 @@ public class EmployeeRepository {
     }
 
     private MPJLambdaWrapper<EmployeeEntity> visibleEmployees(DepartmentScope scope) {
-        var query = new MPJLambdaWrapper<>(EmployeeEntity.class).selectAll();
+        var query = new MPJLambdaWrapper<>(EmployeeEntity.class).selectAll().apply("t.identity_kind='PERSON'");
         if (!scope.company()) {
             query.distinct()
                     .innerJoin(EmployeeDepartmentEntity.class, "visible",

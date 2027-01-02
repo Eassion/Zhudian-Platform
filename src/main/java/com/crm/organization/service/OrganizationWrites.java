@@ -23,10 +23,10 @@ public class OrganizationWrites {
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
-    // 先锁定同一条内置角色记录，再检查操作者和剩余超管，避免多个实例并发撤光权限。
+    // 先锁定同一条超级管理员组，再检查操作者和剩余超管，避免多个实例并发撤光权限。
     public <T> T runIdentityChange(Supplier<T> action) {
         return run(() -> {
-            roles.lockAdministratorRole();
+            roles.lockAdministratorGroup();
             return action.get();
         });
     }

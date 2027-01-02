@@ -34,9 +34,9 @@ def verify(url, other, password):
     assert sql("SELECT success FROM flyway_schema_history WHERE version='5'") == '1'
     assert admin(OPTIONS) == [dict(code=PROJECT, name='项目成员')]
     assert PROJECT not in {o['code'] for o in admin('permission-groups/objects')}
-    root, = admin('roles')
-    assert root['isSys'] and root['builtin'] and root['roleType'] == 'STANDARD'
-    assert MANAGE in admin('roles/1')['permissionCodes']
+    assert not admin('roles')
+    admin('roles/1',expected=404)
+    admin('roles/1','DELETE',expected=404)
     admin('roles/0', expected=400)
     admin('roles/9999', expected=404)
     admin('roles?roleType=UNKNOWN', expected=400)
@@ -71,7 +71,7 @@ def verify(url, other, password):
     for word in ['项目', 'OLE', '_', '%']:
         assert search(roleType='BUSINESS', keyword=word) == [role]
     assert search(keyword='%') == [role] and not search(keyword='项目', roleType='STANDARD')
-    assert admin('roles') == [root, standard, role]
+    assert admin('roles') == [standard, role]
     assert 'API 名称已存在' in admin('roles', 'POST', body, 409)['detail']
     assert race(lambda: admin('roles', 'POST', dict(body, code='RACE'), 201),
                 lambda: second('roles', 'POST', dict(body, code='RACE'), 201)) == [200, 409]
@@ -102,17 +102,18 @@ def verify(url, other, password):
     for code in ['UNKNOWN', 'REF']:
         assert search(keyword=code)[0]['roleType'] is None
         assert not search(roleType='STANDARD', keyword=code)
-    for protected in [root, search(keyword='SYS')[0]]:
+    for protected in [search(keyword='SYS')[0]]:
         target = 'roles/' + str(protected['id'])
         admin(target, 'PUT', dict(code=protected['code'], name='改名', permissionCodes=[]), 409)
         admin(target, 'PATCH', dict(version='1', name='改名'), 409)
         admin(target, 'DELETE', expected=409)
     assert admin('roles/' + str(old['id']), 'PATCH',
                  dict(version='1', name=old['name'], description='历史'))['role']['name'] == old['name']
-    copy = create(name='超管副本', code='COPY', copyFromRoleId=1)
+    admin('roles','POST',dict(name='超管副本',code='BAD',copyFromRoleId=1),404)
+    copy = create(name='普通副本',code='COPY',copyFromRoleId=standard['id'])
     assert copy['id'] != 1 and not copy['isSys'] and not copy['builtin']
     assert admin('roles/' + str(copy['id']))['permissionCodes'] == []
-    admin('roles', 'POST', dict(name='副本', code='BAD', copyFromRoleId=1, permissionCodes=[READ]), 400)
+    admin('roles', 'POST', dict(name='副本', code='BAD', copyFromRoleId=standard['id'], permissionCodes=[READ]), 400)
     admin('roles', 'POST', dict(name='副本', code='BAD', copyFromRoleId=9999), 404)
     print('PASS: legacy classification, protected roles and copying without grants')
 

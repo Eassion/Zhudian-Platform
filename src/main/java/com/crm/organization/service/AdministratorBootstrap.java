@@ -2,7 +2,6 @@ package com.crm.organization.service;
 
 import com.crm.common.security.PasswordPolicy;
 import com.crm.organization.model.EmployeeModels.AccountStatus;
-import com.crm.organization.model.RoleModels.ScopeType;
 import com.crm.organization.repository.AccountRepository;
 import com.crm.organization.repository.RoleRepository;
 import org.slf4j.Logger;
@@ -52,7 +51,7 @@ class AdministratorBootstrap implements ApplicationRunner {
     }
 
     private Path initialize() {
-        long roleId = roles.lockAdministratorRole();
+        long groupId = roles.lockAdministratorGroup();
         // 仅初始化新库。已有账号更名、禁用或撤权后，启动时不能恢复其权限。
         if (jdbc.sql("SELECT EXISTS(SELECT 1 FROM iam_account) OR EXISTS(SELECT 1 FROM org_employee)")
                 .query(Boolean.class).single()) {
@@ -66,12 +65,12 @@ class AdministratorBootstrap implements ApplicationRunner {
         }
         long accountId = accounts.insert("admin", encoder.encode(password), AccountStatus.ACTIVE);
         jdbc.sql("""
-                INSERT INTO org_employee (account_id, employee_no, name, employment_status)
-                VALUES (?, 'EMP00001', '系统管理员', 'ACTIVE')
+                INSERT INTO org_employee (account_id, employee_no, name, employment_status, identity_kind)
+                VALUES (?, 'EMP00001', '系统管理员', 'ACTIVE', 'BOOTSTRAP')
                 """).param(accountId).update();
         long employeeId = jdbc.sql("SELECT id FROM org_employee WHERE account_id = ?")
                 .param(accountId).query(Long.class).single();
-        roles.insertGrant(employeeId, roleId, ScopeType.COMPANY, null, null);
+        jdbc.sql("INSERT INTO iam_group_member(group_id,employee_id) VALUES(?,?)").params(groupId,employeeId).update();
         return configured == null ? saveInitialPassword(password) : null;
     }
 

@@ -4,7 +4,6 @@ import com.crm.auth.AuthSessions;
 import com.crm.common.exception.ApiErrors;
 import com.crm.organization.model.DepartmentScope;
 import com.crm.organization.repository.DepartmentPeople;
-import com.crm.organization.model.RoleModels.ScopeType;
 import com.crm.organization.repository.EmployeeRepository;
 import com.crm.organization.repository.RoleRepository;
 import org.springframework.dao.DuplicateKeyException;
@@ -238,18 +237,11 @@ public class EmployeeService {
             }
             employees.update(profile, actor);
         }
-        // 组合保存按最终授权验证主部门。后续授权校验失败会整体回滚。
-        boolean finalAdmin = admin;
-        if (input.roleGrants != null) {
-            finalAdmin = input.roleGrants.stream().anyMatch(g -> g.scopeType() == ScopeType.COMPANY
-                    && g.departmentId() == null && roles.findRole(g.roleId()).map(r -> r.administrator() && r.enabled()).orElse(false));
-            if (finalAdmin) access.requireAdministrator(actor);
-        }
         if (old == null || input.hasPrimary()) {
-            var change = planDepartments(actor, id, status, input.departments(), finalAdmin);
+            var change = planDepartments(actor, id, status, input.departments(), admin);
             if (change != null) change.run();
         } else if (status == EmploymentStatus.ACTIVE) {
-            validateActiveMembership(employees.findMemberships(id), finalAdmin);
+            validateActiveMembership(employees.findMemberships(id), admin);
         }
         if (status == EmploymentStatus.LEFT && (old == null || old.employmentStatus() != status)) {
             resign(actor, id, null);

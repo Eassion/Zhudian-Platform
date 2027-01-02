@@ -206,7 +206,9 @@ def verify(url, password):
     assert not admin(f'departments/{target}/managers') and not admin(f'employees/{first}/roles')
     assert sql(f'SELECT COUNT(*) FROM org_employee_department WHERE department_id={target}') == '0'
     assert sql('SELECT COUNT(*) FROM org_department_manager') == '0'
-    assert admin('employees/1/roles')[0]['scopeType'] == 'COMPANY'
+    admin('employees/1/roles', expected=404)
+    assert sql("""SELECT COUNT(*) FROM iam_group_member m JOIN iam_permission_group g ON g.id=m.group_id
+                  WHERE g.system_key='SUPER_ADMIN' AND m.employee_id=1""") == '1'
     confirm(clone, 'DISABLE')
     assert preview(clone, 'DELETE')['conflicts']
     print('PASS: cascade disable, reception, removal of grants, disabled restrictions and explicit re-enable')

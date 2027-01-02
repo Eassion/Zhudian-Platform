@@ -4,7 +4,7 @@ const types = {employeeIds:'员工', departmentIds:'部门', roleIds:'角色'}
 const verbs = {}
 const scopes = {SELF:'仅本人', DEPARTMENT:'本部门', DEPARTMENT_TREE:'本部门及下级',
   COMPANY:'全企业', CUSTOM:'指定部门', CUSTOM_TREE:'指定部门及下级'}
-let revision, managed, token, original, draft, current, etag, groups, objects, options, refreshing
+let revision, managed, roster, token, original, draft, current, etag, groups, objects, options, refreshing
 
 function node(tag, text, props={}) {
   return Object.assign(document.createElement(tag), {textContent:text}, props)
@@ -110,7 +110,7 @@ async function openGroup(id) {
     const response = await api(root+'/'+id)
     data = response.data
     etag = response.tag
-    for (const ref of data.references) {
+    for (const ref of data.managed ? [] : data.references) {
       const key = {EMPLOYEE:'employeeIds', ROLE:'roleIds', DEPARTMENT:'departmentIds'}[ref.type]
       if (!options[key].some(x=>x.id===ref.id))
         options[key].push({id:ref.id, name:ref.name, disabled:!ref.active})
@@ -131,6 +131,8 @@ async function openGroup(id) {
   $('#enabled').checked = draft.enabled
   $('#title').textContent = draft.name || '新建权限组'
   managed = !!data?.managed
+  $('#handover').hidden=!managed
+  roster=managed ? await api(root+'/'+id+'/administrators') : null
   $('#name').readOnly=!!data?.systemKey
   $('#copy').hidden = !id || managed
   $('#delete').hidden = !id || !!data?.systemKey
@@ -204,12 +206,32 @@ function pick(title, choices, ids, apply) {
   }
   draw()
   $('#pickerTitle').textContent = title
-  $('#confirm').onclick = ()=>{
-    if (apply([...selected])!==false) { $('dialog').close(); render() }
-  }
+  $('#confirm').onclick = task(async()=>{
+    $('dialog').close()
+    if (await apply([...selected])!==false) render()
+  })
   $('dialog').showModal()
 }
 $('#close').onclick = ()=>$('dialog').close()
+$('#handover').onclick = task(async()=>{
+  const route=root+'/'+current+'/administrators'
+  const {data,tag}=await api(route)
+  const selected=data.members.map(m=>m.employeeId)
+  const people=(await allPages('/api/org/employees?status=ACTIVE')).filter(e=>!selected.includes(e.id))
+    .map(e=>({id:e.id,name:e.name+' · '+e.employeeNo,disabled:!e.activated || e.accountStatus!=='ACTIVE'}))
+  for (const m of data.members) people.push({id:m.employeeId,name:m.name+(m.bootstrap?'（初始账号）':'')})
+  pick('管理超级管理员',people,selected,async ids=>{
+    if (!ids.length) throw Error('至少保留一名可登录的超级管理员')
+    if (!confirm('确认更新超级管理员名单？撤销的管理员会被登出，移除初始账号会将其停用。')) return false
+    etag=tag
+    const me=(await api('/api/auth/me')).data
+    await api(route,'PUT',{employeeIds:ids})
+    if (!ids.includes(me.employeeId)) { location.reload(); return false }
+    groups=await allPages(root)
+    await openGroup(current)
+    return false
+  })
+})
 $('#objects').onclick = ()=>pick('设置授权范围',objects,draft.selected,ids=>{
   if (draft.actions.some(a=>!ids.includes(a.objectCode)) && !confirm('一并移除取消选择的对象及其全部操作？')) return false
   draft.selected = ids
@@ -278,8 +300,9 @@ function render() {
     return block
   }))
   if (managed) {
-    $('#hint').textContent='系统托管，成员来自内置管理员角色，自动拥有已开放的操作。'
-    for (const b of document.querySelectorAll('#members button')) b.disabled=true
+    $('#members').replaceChildren(...roster.data.members.map(m=>node('p',
+      m.name+(m.bootstrap?'（初始账号）':'')+' · '+(m.active?'可登录':'不可登录'))))
+    $('#hint').textContent='系统托管，成员仅可通过管理员交接入口维护。'
   }
   $('#search').oninput()
 }

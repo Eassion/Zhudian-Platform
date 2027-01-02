@@ -38,7 +38,7 @@ public class PermissionGroupService {
         authorize(login);
         var result = groups.list(keyword.strip(), enabled, page, size);
         return new Page<>(result.items().stream().map(g -> g.isManaged()
-                ? new Summary(g.id(),g.code(),g.name(),true,groups.administrators().size(),
+                ? new Summary(g.id(),g.code(),g.name(),true,g.memberCount(),
                     directory.load().targets().size(),g.systemKey()) : g).toList(),result.total(),page,size);
     }
 
@@ -64,13 +64,12 @@ public class PermissionGroupService {
     private Detail detail(long id, ObjectActionCatalog.Snapshot snapshot) {
         var detail = groups.get(id, false);
         if (!detail.isManaged()) return detail;
-        var members = new Members(groups.administrators(),Set.of(),Set.of());
         var targets = snapshot.targets();
         var actions = targets.values().stream().flatMap(t -> t.actions().stream()
                 .map(a -> new Action(t.code(),a,a.equals("VIEW") ? Scope.COMPANY : null,Set.of()))).toList();
         return new Detail(id,detail.code(),detail.name(),detail.description(),true,detail.createdBy(),detail.createdAt(),
-                detail.updatedBy(),detail.updatedAt(),detail.version(),members,targets.keySet(),actions,
-                groups.references(members,actions),detail.systemKey());
+                detail.updatedBy(),detail.updatedAt(),detail.version(),detail.members(),targets.keySet(),actions,
+                detail.references(),detail.systemKey());
     }
 
     public String etag(long id, long version) {

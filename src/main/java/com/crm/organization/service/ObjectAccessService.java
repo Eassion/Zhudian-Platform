@@ -2,6 +2,7 @@ package com.crm.organization.service;
 
 import com.crm.common.exception.ApiErrors;
 import com.crm.organization.dto.PermissionGroups.Scope;
+import com.crm.organization.dto.PermissionGroups.Permission;
 import com.crm.organization.repository.RoleRepository;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -39,6 +40,48 @@ public class ObjectAccessService {
         Source source() { return new Source(groupId, grantId, limitType, limitDept); }
     }
 
+    private List<Grant> grants(long employee, String object, boolean display) {
+        // 直接成员和部门成员都没有额外上限。角色的每次授予必须分别保留其授权范围。
+        return jdbc.sql("""
+                SELECT DISTINCT g.id AS group_id,er.id AS grant_id,er.scope_type AS limit_type,
+                       er.department_id AS limit_dept,a.action_code,
+                       IF(a.action_code='VIEW',o.scope_type,a.scope_type) AS scope_type,a.department_id
+                FROM iam_permission_group g
+                JOIN iam_group_action a ON a.group_id=g.id AND a.object_code=:object
+                JOIN iam_group_object o ON o.group_id=g.id AND o.object_code=a.object_code
+                JOIN sys_object_action p ON p.object_code=a.object_code AND p.action_code=a.action_code AND IF(:display,p.config_enabled,p.enabled)
+                JOIN iam_group_member m ON m.group_id=g.id
+                LEFT JOIN org_employee_department ed ON ed.department_id=m.department_id AND ed.employee_id=:actor
+                LEFT JOIN org_department d ON d.id=ed.department_id AND d.enabled
+                LEFT JOIN iam_role r ON r.id=m.role_id AND r.enabled AND NOT r.is_builtin
+                    AND (""" + EFFECTIVE_TYPE + """
+                    )=1
+                LEFT JOIN iam_employee_role er ON er.role_id=r.id AND er.employee_id=:actor
+                LEFT JOIN org_department rd ON rd.id=er.department_id AND rd.enabled
+                WHERE g.enabled AND (:display OR NOT a.display_only) AND (m.employee_id=:actor OR d.id IS NOT NULL
+                      OR er.scope_type='COMPANY' OR rd.id IS NOT NULL)
+                """).param("display",display).param("actor", employee).param("object", object).query(Grant.class).list();
+    }
+
+    Set<String> visibleActions(String login, String object, List<Permission> permissions) {
+        long employee = access.employeeId(login);
+        boolean admin = roles.isActiveAdministrator(employee);
+        var visible = new HashSet<String>();
+        var sources = new HashMap<Source,Set<String>>();
+        if (!admin) {
+            for (var grant : grants(employee,object,true)) {
+                if (grant.actionCode.equals("VIEW") && grant.scopeType==null) continue;
+                sources.computeIfAbsent(grant.source(),k -> new HashSet<>()).add(grant.actionCode);
+            }
+        }
+        for (var p : permissions) {
+            if (!p.enabled()) continue;
+            if (admin || sources.values().stream().anyMatch(ops -> ops.contains(p.actionCode())
+                    && (!p.requiresView() || ops.contains("VIEW")))) visible.add(p.actionCode());
+        }
+        return visible;
+    }
+
     public Access resolve(String login, String object) {
         long employee = access.employeeId(login);
         var actions = jdbc.sql("""
@@ -55,26 +98,7 @@ public class ObjectAccessService {
             actions.forEach(a -> result.put(a, "TRUE"));
             return new Access(employee, params, result);
         }
-        // 直接成员和部门成员都没有额外上限。角色的每次授予必须分别保留其授权范围。
-        var grants = jdbc.sql("""
-                SELECT DISTINCT g.id AS group_id,er.id AS grant_id,er.scope_type AS limit_type,
-                       er.department_id AS limit_dept,a.action_code,
-                       IF(a.action_code='VIEW',o.scope_type,a.scope_type) AS scope_type,a.department_id
-                FROM iam_permission_group g
-                JOIN iam_group_action a ON a.group_id=g.id AND a.object_code=:object
-                JOIN iam_group_object o ON o.group_id=g.id AND o.object_code=a.object_code
-                JOIN sys_object_action p ON p.object_code=a.object_code AND p.action_code=a.action_code AND p.enabled
-                JOIN iam_group_member m ON m.group_id=g.id
-                LEFT JOIN org_employee_department ed ON ed.department_id=m.department_id AND ed.employee_id=:actor
-                LEFT JOIN org_department d ON d.id=ed.department_id AND d.enabled
-                LEFT JOIN iam_role r ON r.id=m.role_id AND r.enabled AND NOT r.is_builtin
-                    AND (""" + EFFECTIVE_TYPE + """
-                    )=1
-                LEFT JOIN iam_employee_role er ON er.role_id=r.id AND er.employee_id=:actor
-                LEFT JOIN org_department rd ON rd.id=er.department_id AND rd.enabled
-                WHERE g.enabled AND (m.employee_id=:actor OR d.id IS NOT NULL
-                      OR er.scope_type='COMPANY' OR rd.id IS NOT NULL)
-                """).param("actor", employee).param("object", object).query(Grant.class).list();
+        var grants = grants(employee,object,false);
         if (grants.isEmpty()) return new Access(employee, params, result);
 
         Long primary = jdbc.sql("SELECT department_id FROM org_employee_department WHERE employee_id=? AND is_primary")

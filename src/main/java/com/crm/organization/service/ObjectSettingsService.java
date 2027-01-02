@@ -10,6 +10,7 @@ import com.fasterxml.jackson.annotation.Nulls;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,16 +26,20 @@ public class ObjectSettingsService {
     private final PermissionGroupService groups;
     private final OrganizationWrites writes;
 
+    private final Set<String> icons;
+
     ObjectSettingsService(ObjectCatalogRepository objects, ObjectActionCatalog catalog,
-                          PermissionGroupService groups, OrganizationWrites writes) {
+                          PermissionGroupService groups, OrganizationWrites writes,
+                          @Value("${crm.objects.icons:}") String configuredIcons) {
+        this.icons = iconWhitelist(configuredIcons);
         this.objects = objects;
         this.catalog = catalog;
         this.groups = groups;
         this.writes = writes;
     }
 
-    private static final Set<String> COLORS = Set.of("#13BF83","#3370FF","#FF8800","#E5484D","#8055D9");
-    private static final Set<String> ICONS = Arrays.stream("""
+    private static final Set<String> COLORS = Set.of("#13BF83","#1890FF","#FF9138","#FF4D4F","#745BF7");
+    private static final Set<String> LEGACY_ICONS = Arrays.stream("""
             clipboard-text document folder folder-open folder-with-files file-text book notebook
             calendar clock alarm bell letter chat-round chat-square phone
             user users-group-rounded user-id buildings home office-chair shop bag
@@ -45,6 +50,16 @@ public class ObjectSettingsService {
             settings tools lock lock-unlocked shield star heart
             """.strip().split("\\s+"))
             .map(name -> "solar:" + name + "-bold-duotone").collect(Collectors.toUnmodifiableSet());
+
+    private static Set<String> iconWhitelist(String configured) {
+        if (configured.isBlank()) return LEGACY_ICONS;
+        var codes = Arrays.stream(configured.split(",", -1)).map(String::strip).toList();
+        if (codes.size() != 63 || new HashSet<>(codes).size() != 63 || codes.stream().anyMatch(code ->
+                code.length() > 64 || !code.matches("solar:[a-z0-9]+(-[a-z0-9]+)*-bold-duotone"))) {
+            throw new IllegalArgumentException("crm.objects.icons 需要 63 个不同的 Solar Bold Duotone 图标编码");
+        }
+        return Set.copyOf(codes);
+    }
 
     public static class Patch {
         private boolean hasIcon, hasColor;
@@ -59,11 +74,11 @@ public class ObjectSettingsService {
         @JsonAnySetter
         public void rejectUnknown(String key, Object value) { throw new IllegalArgumentException("未知设置字段"); }
 
-        void validate(boolean button) {
+        void validate(boolean button, String previous, Set<String> icons) {
             if (hasIcon!=hasColor || button && (hasIcon || groupChanges==null))
                 throw ApiErrors.badRequest("请检查图标和授权字段");
             if (hasIcon && (icon!=null || color!=null) && (icon==null || color==null || !COLORS.contains(color)
-                    || !ICONS.contains(icon)))
+                    || !icon.equals(previous) && !icons.contains(icon)))
                 throw ApiErrors.badRequest("不支持的图标或颜色");
         }
     }
@@ -117,7 +132,7 @@ public class ObjectSettingsService {
             var before = snapshot(object,api,directory);
             if (!before.etag().equals(tag))
                 throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"对象或授权已变化");
-            patch.validate(api!=null);
+            patch.validate(api!=null,object.icon(),icons);
             if (before.actionCode()==null || before.inherited() && patch.groupChanges!=null)
                 throw ApiErrors.badRequest("继承授权或草稿入口不可修改");
             boolean changed = patch.groupChanges!=null && !patch.groupChanges.isEmpty()

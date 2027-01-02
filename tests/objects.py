@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
-from super_admin import (DEFAULT_PASSWORD, configure_default_password, first_login, login,
+from super_admin import (admins, DEFAULT_PASSWORD, configure_default_password, first_login, login,
                          request, server, sql, test_database)
 
 
@@ -79,11 +79,10 @@ def verify(url, password):
     staff = login(url, 'staff', first_login(url, 'staff', DEFAULT_PASSWORD))
     for path in paths:
         staff(path, expected=403)
-    grants = f"employees/{person['id']}/roles"
-    grant = admin(grants, 'POST', dict(roleId=1, scopeType='COMPANY'), 201)
+    admins(admin,[1,person['id']])
     assert staff('objects/' + child) == info
-    admin(grants + '/' + str(grant['id']), 'DELETE', expected=204)
-    staff('objects/' + child, expected=403)
+    admins(admin,[1])
+    staff('objects/' + child, expected=401)
     # Only changes to the directory invalidate the cached metadata in a running instance.
     sql("ALTER TABLE crm_goods_transfer_line COMMENT='物资调拨明细 · 测试类型 · CustomObject286__c'")
     assert admin('objects/' + child)['objectType'] == '子对象'

@@ -2,9 +2,7 @@ package com.crm.organization.repository;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.crm.common.exception.ApiErrors;
-import com.crm.organization.entity.AccountEntity;
 import com.crm.organization.entity.DepartmentEntity;
-import com.crm.organization.entity.EmployeeEntity;
 import com.crm.organization.entity.EmployeeRoleEntity;
 import com.crm.organization.entity.PermissionEntity;
 import com.crm.organization.entity.RoleEntity;
@@ -13,8 +11,6 @@ import com.crm.organization.mapper.EmployeeRoleMapper;
 import com.crm.organization.mapper.PermissionMapper;
 import com.crm.organization.mapper.RoleMapper;
 import com.crm.organization.mapper.RolePermissionMapper;
-import com.crm.organization.model.EmployeeModels.AccountStatus;
-import com.crm.organization.model.EmployeeModels.EmploymentStatus;
 import com.crm.organization.model.RoleModels.BusinessOption;
 import com.crm.organization.model.RoleModels.Grant;
 import com.crm.organization.model.RoleModels.Permission;
@@ -64,7 +60,7 @@ public class RoleRepository {
     public Role lockRole(long id) {
         jdbc.sql("SELECT id FROM iam_role WHERE id=? FOR UPDATE").param(id).query(Long.class)
                 .optional().orElseThrow(() -> ApiErrors.notFound("角色不存在"));
-        return findRole(id).orElseThrow();
+        return findRole(id).orElseThrow(() -> ApiErrors.notFound("角色不存在"));
     }
 
     public List<BusinessOption> businessOptions() {
@@ -205,59 +201,43 @@ public class RoleRepository {
         return findEmployeePermissions(employeeId, true);
     }
 
-    public long lockAdministratorRole() {
-        RoleEntity role = roles.selectOne(Wrappers.lambdaQuery(RoleEntity.class)
-                .select(RoleEntity::getId)
-                .eq(RoleEntity::getCode, ADMIN_CODE)
-                .eq(RoleEntity::getBuiltin, true)
-                .eq(RoleEntity::getEnabled, true)
-                .last("FOR UPDATE"));
-        if (role == null) {
-            throw new IllegalStateException("缺少启用的内置超级管理员角色，请检查数据库初始化");
-        }
-        return role.getId();
+    public long lockAdministratorGroup() {
+        return jdbc.sql("SELECT id FROM iam_permission_group WHERE system_key='SUPER_ADMIN' AND enabled FOR UPDATE")
+                .query(Long.class).optional().orElseThrow(() -> new IllegalStateException("缺少超级管理员组"));
     }
 
-    // 账号冻结、员工离职时仍保留角色关系，但不计入可登录的超管。
+    private static final String HOLDERS = """
+            FROM iam_group_member m JOIN iam_permission_group g ON g.id=m.group_id
+            WHERE g.system_key='SUPER_ADMIN' AND g.enabled
+            """;
+
+    public static final String ACTIVE = """
+            e.employment_status='ACTIVE' AND a.status='ACTIVE' AND a.activated AND NULLIF(a.password_hash,'') IS NOT NULL
+            """;
+
+    private static final String ACTIVE_ADMINS = """
+            FROM iam_group_member m JOIN iam_permission_group g ON g.id=m.group_id
+            JOIN org_employee e ON e.id=m.employee_id JOIN iam_account a ON a.id=e.account_id
+            WHERE g.system_key='SUPER_ADMIN' AND g.enabled AND
+            """ + ACTIVE;
+
     public boolean hasAdministratorGrant(long employeeId) {
-        return grants.selectJoinCount(administratorGrants()
-                .eq(EmployeeRoleEntity::getEmployeeId, employeeId)) > 0;
+        return hasAnyAdministratorGrant(Set.of(employeeId));
     }
 
     public boolean hasAnyAdministratorGrant(Set<Long> employeeIds) {
-        return !employeeIds.isEmpty() && grants.selectJoinCount(administratorGrants()
-                .in(EmployeeRoleEntity::getEmployeeId, employeeIds)) > 0;
+        return !employeeIds.isEmpty() && jdbc.sql("SELECT EXISTS(SELECT 1 "+ HOLDERS +" AND m.employee_id IN (:ids))")
+                .param("ids",employeeIds).query(Boolean.class).single();
     }
 
     public boolean isActiveAdministrator(long employeeId) {
-        return grants.selectJoinCount(activeAdministrators()
-                .eq(EmployeeRoleEntity::getEmployeeId, employeeId)) > 0;
+        return jdbc.sql("SELECT EXISTS(SELECT 1 "+ACTIVE_ADMINS+" AND m.employee_id=?)")
+                .param(employeeId).query(Boolean.class).single();
     }
 
     public boolean hasOtherActiveAdministrator(long employeeId) {
-        return grants.selectJoinCount(activeAdministrators()
-                .ne(EmployeeRoleEntity::getEmployeeId, employeeId)) > 0;
-    }
-
-    private MPJLambdaWrapper<EmployeeRoleEntity> administratorGrants() {
-        return new MPJLambdaWrapper<>(EmployeeRoleEntity.class)
-                .innerJoin(RoleEntity.class, RoleEntity::getId, EmployeeRoleEntity::getRoleId)
-                .eq(RoleEntity::getBuiltin, true)
-                .eq(RoleEntity::getEnabled, true)
-                .eq(RoleEntity::getCode, ADMIN_CODE)
-                .eq(EmployeeRoleEntity::getScopeType, ScopeType.COMPANY)
-                .isNull(EmployeeRoleEntity::getDepartmentId);
-    }
-
-    private MPJLambdaWrapper<EmployeeRoleEntity> activeAdministrators() {
-        return administratorGrants()
-                .innerJoin(EmployeeEntity.class, EmployeeEntity::getId, EmployeeRoleEntity::getEmployeeId)
-                .innerJoin(AccountEntity.class, AccountEntity::getId, EmployeeEntity::getAccountId)
-                .eq(EmployeeEntity::getEmploymentStatus, EmploymentStatus.ACTIVE)
-                .eq(AccountEntity::getStatus, AccountStatus.ACTIVE)
-                .eq(AccountEntity::getActivated, true)
-                .isNotNull(AccountEntity::getPasswordHash)
-                .ne(AccountEntity::getPasswordHash, "");
+        return jdbc.sql("SELECT EXISTS(SELECT 1 "+ACTIVE_ADMINS+" AND m.employee_id<>?)")
+                .param(employeeId).query(Boolean.class).single();
     }
 
     public List<GrantScope> findEffectiveScopes(long employeeId, String permissionCode) {
@@ -281,6 +261,7 @@ public class RoleRepository {
         return new MPJLambdaWrapper<>(EmployeeRoleEntity.class).selectAll()
                 .selectAs(RoleEntity::getName, EmployeeRoleEntity::getRoleName)
                 .innerJoin(RoleEntity.class, RoleEntity::getId, EmployeeRoleEntity::getRoleId)
+                .ne(RoleEntity::getCode, ADMIN_CODE)
                 .eq(EmployeeRoleEntity::getEmployeeId, employeeId);
     }
 

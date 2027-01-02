@@ -46,6 +46,7 @@ public class EmployeeAccounts {
     @Transactional(readOnly = true)
     public Account getAccount(String login, long id) {
         access.requireCompany(access.employeeId(login), ACCOUNT_READ);
+        employees.requireEmployee(id);
         return accounts.findForEmployee(id).orElseThrow(() -> ApiErrors.notFound("员工尚未开通账号"));
     }
 
